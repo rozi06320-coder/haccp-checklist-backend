@@ -266,6 +266,7 @@ const staffRemovalRow = z.object({
   assignment_id: uuid,
   employment_status: z.literal("inactive"),
   reason_code: staffRemovalReason,
+  left_company_date: optionalStaffDate.optional(),
 }).strict();
 const staffImportPreviewRpcRow = z.object({
   preview_token: uuid,
@@ -794,8 +795,9 @@ export type OperationalAdmin = {
   listStaffTransferDestinations?(input: { actorUserId: string; sourceBranchId: string; staffId: string; expectedAssignmentId: string }): Promise<{ destinations: Array<z.infer<typeof staffTransferDestinationRow>> }>;
   transferStaffBranch?(input: { actorUserId: string; organizationId: string; sourceBranchId: string; staffId: string; expectedAssignmentId: string; destinationBranchId: string; destinationTeamId: string; scheduledTransferContract?: "phase1" }): Promise<unknown>;
   cancelScheduledStaffBranchTransfer?(input: { actorUserId: string; sourceBranchId: string; staffId: string; expectedAssignmentId: string; scheduledTransferId: string }): Promise<unknown>;
-  leaveStaff?(input: { actorUserId: string; branchId: string; staffId: string; expectedAssignmentId: string }): Promise<unknown>;
-  removeStaff?(input: { actorUserId: string; branchId: string; staffId: string; expectedAssignmentId: string; reasonCode: z.infer<typeof staffRemovalReason>; reasonNote?: string | null }): Promise<unknown>;
+  isEmployeeLeftCompanyDateDatabaseReady?(): Promise<boolean>;
+  leaveStaff?(input: { actorUserId: string; branchId: string; staffId: string; expectedAssignmentId: string; leftCompanyDate?: string | null }): Promise<unknown>;
+  removeStaff?(input: { actorUserId: string; branchId: string; staffId: string; expectedAssignmentId: string; reasonCode: z.infer<typeof staffRemovalReason>; reasonNote?: string | null; leftCompanyDate?: string | null }): Promise<unknown>;
   listHealthCards(actorUserId: string, branchId: string): Promise<unknown>;
   upsertHealthCard(input: {
     actorUserId: string; branchId: string; staffId: string; certificateNumber?: string | null;
@@ -1035,8 +1037,8 @@ export type OperationalAdmin = {
     search?: string; branchId?: string; supervisorUserId?: string;
     role?: OperationalRole; employmentStatus?: "active" | "inactive"; date?: string;
   }): Promise<unknown>;
-  listManagedEmployeeTeam?(input: { actorUserId: string; organizationId: string; branchId?: string; month: string }): Promise<unknown>;
-  listManagedPeopleDirectory?(input: { actorUserId: string; organizationId: string; branchId?: string; month: string; search?: string; code?: string; includeSupervisorHealthCards?: boolean }): Promise<unknown>;
+  listManagedEmployeeTeam?(input: { actorUserId: string; organizationId: string; branchId?: string; month: string; includeLeftCompanyDate?: boolean }): Promise<unknown>;
+  listManagedPeopleDirectory?(input: { actorUserId: string; organizationId: string; branchId?: string; month: string; search?: string; code?: string; includeSupervisorHealthCards?: boolean; includeLeftCompanyDate?: boolean }): Promise<unknown>;
   startManagedOperationalStaffSupervisorTraining?(input:{actorUserId:string;organizationId:string;staffId:string}):Promise<unknown>;
   cancelManagedOperationalStaffSupervisorTraining?(input:{actorUserId:string;organizationId:string;staffId:string}):Promise<unknown>;
   getManagedOperationalStaffSupervisorTrainingPromotionState?(input:{actorUserId:string;organizationId:string;staffId:string}):Promise<unknown>;
@@ -2288,27 +2290,87 @@ export function createOperationalAdmin(url: string, secretKey: string): Operatio
         },
       ))[0];
     },
+    async isEmployeeLeftCompanyDateDatabaseReady() {
+      try {
+        const [leaveCheck, removeCheck, colCheck] = await Promise.all([
+          client.rpc("leave_operational_staff_company_v2", {
+            actor_user_id: null,
+            target_branch_id: null,
+            target_staff_id: null,
+            expected_assignment_id: null,
+            effective_leaving_date: null,
+          }),
+          client.rpc("remove_operational_team_staff_v2", {
+            actor_user_id: null,
+            target_branch_id: null,
+            target_staff_id: null,
+            expected_assignment_id: null,
+            removal_reason: "left_company",
+            removal_note: null,
+            effective_leaving_date: null,
+          }),
+          client.from("operational_staff").select("left_company_date").limit(0),
+        ]);
+        return (
+          leaveCheck.data == null
+          && removeCheck.data == null
+          && leaveCheck.error?.code === "42501"
+          && leaveCheck.error?.message === "staff leave denied"
+          && removeCheck.error?.code === "42501"
+          && removeCheck.error?.message === "staff removal denied"
+          && !colCheck.error
+        );
+      } catch {
+        return false;
+      }
+    },
     async leaveStaff(input) {
       await applyDueScheduledTeamMoves({ branchId: input.branchId });
-      const rows = z.array(z.object({
-        staff_id: uuid, assignment_id: uuid, employment_status: z.literal("inactive"),
-      }).strict()).length(1).parse(await rpc("leave_operational_staff_company", {
+      const leaveRow = z.object({
+        staff_id: uuid,
+        assignment_id: uuid,
+        employment_status: z.literal("inactive"),
+        left_company_date: optionalStaffDate.optional(),
+      }).strict();
+      if (input.leftCompanyDate == null) {
+        const rows = z.array(leaveRow).length(1).parse(await rpc("leave_operational_staff_company", {
+          actor_user_id: input.actorUserId,
+          target_branch_id: input.branchId,
+          target_staff_id: input.staffId,
+          expected_assignment_id: input.expectedAssignmentId,
+        }));
+        return rows[0];
+      }
+      const rows = z.array(leaveRow).length(1).parse(await rpc("leave_operational_staff_company_v2", {
         actor_user_id: input.actorUserId,
         target_branch_id: input.branchId,
         target_staff_id: input.staffId,
         expected_assignment_id: input.expectedAssignmentId,
+        effective_leaving_date: input.leftCompanyDate,
       }));
       return rows[0];
     },
     async removeStaff(input) {
       await applyDueScheduledTeamMoves({ branchId: input.branchId });
-      const rows = z.array(staffRemovalRow).length(1).parse(await rpc("remove_operational_team_staff", {
+      if (input.leftCompanyDate == null) {
+        const rows = z.array(staffRemovalRow).length(1).parse(await rpc("remove_operational_team_staff", {
+          actor_user_id: input.actorUserId,
+          target_branch_id: input.branchId,
+          target_staff_id: input.staffId,
+          expected_assignment_id: input.expectedAssignmentId,
+          removal_reason: input.reasonCode,
+          removal_note: input.reasonNote ?? null,
+        }));
+        return rows[0];
+      }
+      const rows = z.array(staffRemovalRow).length(1).parse(await rpc("remove_operational_team_staff_v2", {
         actor_user_id: input.actorUserId,
         target_branch_id: input.branchId,
         target_staff_id: input.staffId,
         expected_assignment_id: input.expectedAssignmentId,
         removal_reason: input.reasonCode,
         removal_note: input.reasonNote ?? null,
+        effective_leaving_date: input.leftCompanyDate,
       }));
       return rows[0];
     },
@@ -3112,9 +3174,10 @@ export function createOperationalAdmin(url: string, secretKey: string): Operatio
     },
     async listManagedEmployeeTeam(input) {
       await applyDueScheduledTeamMoves({ organizationId: input.organizationId });
-      return z.object({
+      const parsed = z.object({
         employees: z.array(z.object({
           staff_id: uuid, display_name: z.string(), staff_code: staffCode, employment_status: employment,
+          left_company_date: optionalStaffDate.optional(),
           country_code: countryCode, company_name: optionalStaffText, iqama_number: optionalStaffText, phone_number: optionalStaffText, email: optionalStaffText,
           branch_id: uuid, branch_name: z.string(), branch_name_ar: optionalStaffText, supervisor_name: optionalStaffText, supervisor_name_ar: optionalStaffText,
           assignment_id: uuid.nullable(), operational_team_id: uuid.nullable(), operational_team_name: optionalStaffText,
@@ -3131,6 +3194,11 @@ export function createOperationalAdmin(url: string, secretKey: string): Operatio
         actor_user_id: input.actorUserId, target_organization_id: input.organizationId,
         branch_filter: input.branchId ?? null, requested_month: `${input.month}-01`,
       }));
+      if (input.includeLeftCompanyDate) return parsed;
+      return {
+        ...parsed,
+        employees: parsed.employees.map(({ left_company_date: _omitted, ...employee }) => employee),
+      };
     },
     async listManagedPeopleDirectory(input) {
       const branch = z.object({
@@ -3157,6 +3225,7 @@ export function createOperationalAdmin(url: string, secretKey: string): Operatio
         status: z.enum(["active", "on_vacation", "left_company", "promoted_to_supervisor"]),
         staff_id: uuid,
         employment_status: employment,
+        left_company_date: optionalStaffDate.optional(),
         company_name: optionalStaffText,
         supervisor_name: optionalStaffText,
         supervisor_name_ar: optionalStaffText,
@@ -3260,16 +3329,28 @@ export function createOperationalAdmin(url: string, secretKey: string): Operatio
         search_term: input.search ?? null,
         code_filter: input.code ?? null,
       };
+      const stripLeftCompanyDate = <T extends { people: Array<Record<string, unknown>> }>(payload: T): T => (
+        input.includeLeftCompanyDate
+          ? payload
+          : {
+              ...payload,
+              people: payload.people.map((person) => {
+                if (person.person_type !== "staff" || !("left_company_date" in person)) return person;
+                const { left_company_date: _omitted, ...rest } = person;
+                return rest;
+              }),
+            }
+      );
       if (input.includeSupervisorHealthCards) {
-        return baseSchema.extend({
+        return stripLeftCompanyDate(baseSchema.extend({
           supervisor_health_cards: z.array(supervisorHealthCard),
         }).strict().superRefine(validateCounts).parse(
           await rpcObject("list_managed_people_directory_v3", rpcParams),
-        );
+        ));
       }
-      return baseSchema.superRefine(validateCounts).parse(
+      return stripLeftCompanyDate(baseSchema.superRefine(validateCounts).parse(
         await rpcObject("list_managed_people_directory_v2", rpcParams),
-      );
+      ));
     },
     async startManagedOperationalStaffSupervisorTraining(input) {
       return rpcObject("start_managed_operational_staff_supervisor_training",{

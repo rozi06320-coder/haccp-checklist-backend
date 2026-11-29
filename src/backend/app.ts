@@ -254,15 +254,22 @@ const branchTransferBodySchema = z.object({
   destination_team_id: z.uuid(),
   scheduled_transfer_contract: z.literal("phase1").optional(),
 }).strict();
-const leaveOperationalStaffBodySchema = z.object({ expected_assignment_id: z.uuid() }).strict();
+const leaveOperationalStaffBodySchema = z.object({
+  expected_assignment_id: z.uuid(),
+  left_company_date: optionalStaffDateSchema.optional(),
+}).strict();
 const operationalStaffRemovalReasonSchema = z.enum(["duplicate", "added_by_mistake", "wrong_employee_data", "left_company", "other"]);
 const removeOperationalStaffBodySchema = z.object({
   expected_assignment_id: z.uuid(),
   reason_code: operationalStaffRemovalReasonSchema,
   reason_note: optionalStaffTextSchema(1000),
+  left_company_date: optionalStaffDateSchema.optional(),
 }).strict().superRefine((value, context) => {
   if (value.reason_code === "other" && value.reason_note === null) {
     context.addIssue({ code: "custom", path: ["reason_note"], message: "Reason details are required." });
+  }
+  if (value.left_company_date != null && value.reason_code !== "left_company") {
+    context.addIssue({ code: "custom", path: ["left_company_date"], message: "Leaving date is only allowed for left_company." });
   }
 });
 const promoteSupervisorTrainingBodySchema = z.object({
@@ -8901,6 +8908,12 @@ export function createApp(
       }
     });
 
+  const isEmployeeLeftCompanyDateReady = async () => (
+    config.employeeLeftCompanyDateEnabled === true
+    && Boolean(dependencies.operationalAdmin?.isEmployeeLeftCompanyDateDatabaseReady)
+    && await dependencies.operationalAdmin!.isEmployeeLeftCompanyDateDatabaseReady!().catch(() => false)
+  );
+
   app.post("/api/v1/supervisor/branches/:branchId/operational-staff/:staffId/leave-company", protectedRateLimit, authenticate,
     async (request, response, next) => {
       try {
@@ -8911,14 +8924,20 @@ export function createApp(
         const auth = requireAuthContext(request);
         const context = await loadActiveUser(request);
         if (context.must_change_password || !dependencies.operationalAdmin?.leaveStaff) throw new HttpError(403, "forbidden", "Access is denied.");
+        if (body.data.left_company_date !== undefined && !(await isEmployeeLeftCompanyDateReady())) {
+          throw new HttpError(503, "service_unavailable", "Leaving company date is not enabled.");
+        }
         response.status(200).json(await dependencies.operationalAdmin.leaveStaff({
           actorUserId: auth.userId, branchId: branchId.data, staffId: staffId.data,
           expectedAssignmentId: body.data.expected_assignment_id,
+          ...(body.data.left_company_date !== undefined ? { leftCompanyDate: body.data.left_company_date } : {}),
         }));
       } catch (error) {
         next(error instanceof HttpError ? error : error instanceof OperationalConflictError
           ? new HttpError(409, "conflict", "The requested change conflicts with current team data.")
-          : new HttpError(403, "forbidden", "Access is denied."));
+          : error instanceof OperationalInputError
+            ? new HttpError(400, "bad_request", "The request is invalid.")
+            : new HttpError(403, "forbidden", "Access is denied."));
       }
     });
 
@@ -8932,6 +8951,9 @@ export function createApp(
         const auth = requireAuthContext(request);
         const context = await loadActiveUser(request);
         if (context.must_change_password || !dependencies.operationalAdmin?.removeStaff) throw new HttpError(403, "forbidden", "Access is denied.");
+        if (body.data.left_company_date !== undefined && !(await isEmployeeLeftCompanyDateReady())) {
+          throw new HttpError(503, "service_unavailable", "Leaving company date is not enabled.");
+        }
         response.status(200).json(await dependencies.operationalAdmin.removeStaff({
           actorUserId: auth.userId,
           branchId: branchId.data,
@@ -8939,6 +8961,7 @@ export function createApp(
           expectedAssignmentId: body.data.expected_assignment_id,
           reasonCode: body.data.reason_code,
           reasonNote: body.data.reason_note,
+          ...(body.data.left_company_date !== undefined ? { leftCompanyDate: body.data.left_company_date } : {}),
         }));
       } catch (error) {
         next(error instanceof HttpError ? error : error instanceof OperationalConflictError
@@ -9774,7 +9797,8 @@ export function createApp(
         if(!organizationId.success||!query.success)throw new HttpError(400,"bad_request","The request is invalid.");
         const auth=requireAuthContext(request);const context=await loadActiveUser(request);
         if(context.must_change_password||!context.managed_organizations.some(item=>item.id===organizationId.data)||!dependencies.operationalAdmin?.listManagedEmployeeTeam)throw new HttpError(403,"forbidden","Access is denied.");
-        const result=await dependencies.operationalAdmin.listManagedEmployeeTeam({actorUserId:auth.userId,organizationId:organizationId.data,branchId:query.data.branch_id,month:query.data.month});
+        const includeLeftCompanyDate = await isEmployeeLeftCompanyDateReady();
+        const result=await dependencies.operationalAdmin.listManagedEmployeeTeam({actorUserId:auth.userId,organizationId:organizationId.data,branchId:query.data.branch_id,month:query.data.month,includeLeftCompanyDate});
         response.setHeader("Cache-Control","private, no-store");response.json(result);
       } catch(error) {
         if(error instanceof HttpError)next(error);
@@ -9791,6 +9815,7 @@ export function createApp(
         if(!organizationId.success||!query.success)throw new HttpError(400,"bad_request","The request is invalid.");
         const auth=requireAuthContext(request);const context=await loadActiveUser(request);
         if(context.must_change_password||!context.managed_organizations.some(item=>item.id===organizationId.data)||!dependencies.operationalAdmin?.listManagedPeopleDirectory)throw new HttpError(403,"forbidden","Access is denied.");
+        const includeLeftCompanyDate = await isEmployeeLeftCompanyDateReady();
         const result=await dependencies.operationalAdmin.listManagedPeopleDirectory({
           actorUserId:auth.userId,
           organizationId:organizationId.data,
@@ -9798,6 +9823,7 @@ export function createApp(
           month:query.data.month??managerInventoryCurrentMonth().slice(0,7),
           search:query.data.search,
           code:query.data.code,
+          includeLeftCompanyDate,
           ...(query.data.include_supervisor_health_cards?{includeSupervisorHealthCards:true}:{}),
         });
         response.setHeader("Cache-Control","private, no-store");response.json(result);
