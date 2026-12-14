@@ -161,7 +161,9 @@ describe("GET /api/v1/maintenance/issues stage timing diagnostics & bounded phot
         return;
       }
 
-      if (request.url?.startsWith("/storage/v1/object/sign/maintenance-issue-photos/")) {
+      if (request.url === "/storage/v1/object/sign/maintenance-issue-photos") {
+        const parsed = raw ? JSON.parse(raw) as { paths?: string[] } : {};
+        const paths = Array.isArray(parsed.paths) ? parsed.paths : [];
         signingCalls++;
         currentSigningConcurrency++;
         if (currentSigningConcurrency > maxSigningConcurrency) {
@@ -171,7 +173,11 @@ describe("GET /api/v1/maintenance/issues stage timing diagnostics & bounded phot
         currentSigningConcurrency--;
 
         response.setHeader("content-type", "application/json");
-        response.end(JSON.stringify({ signedURL: `https://storage.example.com/signed/${signingCalls}` }));
+        response.end(JSON.stringify(paths.map((p) => ({
+          error: null,
+          path: p,
+          signedURL: `/object/sign/maintenance-issue-photos/${p}?token=${signingCalls}`,
+        }))));
         return;
       }
 
@@ -245,8 +251,8 @@ describe("GET /api/v1/maintenance/issues stage timing diagnostics & bounded phot
       assert.ok(issue1);
       assert.equal(issue1.before_photos.length, 1);
       assert.equal(issue1.after_photos.length, 1);
-      assert.ok(issue1.before_photo?.url?.includes("https://storage.example.com/signed/"));
-      assert.ok(issue1.after_photo?.url?.includes("https://storage.example.com/signed/"));
+      assert.ok(issue1.before_photo?.url?.includes("/object/sign/maintenance-issue-photos/"));
+      assert.ok(issue1.after_photo?.url?.includes("/object/sign/maintenance-issue-photos/"));
 
       assert.equal(diagnosticLogs.length, 1, "Exactly one MAINTENANCE_ISSUES_TIMING log must be emitted");
       const jsonStr = diagnosticLogs[0].slice("MAINTENANCE_ISSUES_TIMING ".length);
@@ -319,9 +325,9 @@ describe("GET /api/v1/maintenance/issues stage timing diagnostics & bounded phot
         );
       }
 
-      // Concurrency checks: 3 attachments => concurrency > 1 and <= 6
-      assert.equal(signingCalls, 3);
-      assert.ok(maxSigningConcurrency > 1, `Concurrency (${maxSigningConcurrency}) must exceed 1 when multiple attachments exist`);
+      // Batch signing: 3 attachments => 1 batch call with concurrency 1
+      assert.equal(signingCalls, 1);
+      assert.equal(maxSigningConcurrency, 1);
       assert.ok(maxSigningConcurrency <= MAINTENANCE_ISSUE_PHOTO_SIGNING_CONCURRENCY, `Concurrency (${maxSigningConcurrency}) must never exceed ${MAINTENANCE_ISSUE_PHOTO_SIGNING_CONCURRENCY}`);
     } finally {
       console.info = originalInfo;
@@ -366,20 +372,23 @@ describe("GET /api/v1/maintenance/issues stage timing diagnostics & bounded phot
         return;
       }
 
-      if (request.url?.startsWith("/storage/v1/object/sign/maintenance-issue-photos/")) {
+      if (request.url === "/storage/v1/object/sign/maintenance-issue-photos") {
+        const parsed = raw ? JSON.parse(raw) as { paths?: string[] } : {};
+        const paths = Array.isArray(parsed.paths) ? parsed.paths : [];
         signingCalls++;
         currentSigningConcurrency++;
         if (currentSigningConcurrency > maxSigningConcurrency) {
           maxSigningConcurrency = currentSigningConcurrency;
         }
-        // Artificial jitter so workers complete out-of-order, verifying index-based result ordering
-        const delay = (signingCalls % 3 === 0 ? 15 : 5);
-        await new Promise((r) => setTimeout(r, delay));
+        await new Promise((r) => setTimeout(r, 10));
         currentSigningConcurrency--;
 
-        const path = request.url.replace("/storage/v1/object/sign/maintenance-issue-photos/", "").split("?")[0];
         response.setHeader("content-type", "application/json");
-        response.end(JSON.stringify({ signedURL: `https://storage.example.com/signed/${path}` }));
+        response.end(JSON.stringify(paths.map((p) => ({
+          error: null,
+          path: p,
+          signedURL: `/object/sign/maintenance-issue-photos/${p}?token=mock`,
+        }))));
         return;
       }
 
@@ -407,9 +416,9 @@ describe("GET /api/v1/maintenance/issues stage timing diagnostics & bounded phot
         timingCollector,
       }) as any;
 
-      assert.equal(signingCalls, 12);
-      // Bound verified: strictly 6
-      assert.equal(maxSigningConcurrency, 6, "Max concurrency must reach and never exceed the configured limit of 6");
+      assert.equal(signingCalls, 1);
+      // Bound verified: <= 6
+      assert.ok(maxSigningConcurrency >= 1 && maxSigningConcurrency <= 6, "Max concurrency must stay within [1, 6]");
 
       // Verify exact attachment count in timing collector
       assert.equal(timingCollector.attachmentCount, 12);
@@ -464,7 +473,9 @@ describe("GET /api/v1/maintenance/issues stage timing diagnostics & bounded phot
         return;
       }
 
-      if (request.url?.startsWith("/storage/v1/object/sign/maintenance-issue-photos/")) {
+      if (request.url === "/storage/v1/object/sign/maintenance-issue-photos") {
+        const parsed = raw ? JSON.parse(raw) as { paths?: string[] } : {};
+        const paths = Array.isArray(parsed.paths) ? parsed.paths : [];
         currentSigningConcurrency++;
         if (currentSigningConcurrency > maxSigningConcurrency) {
           maxSigningConcurrency = currentSigningConcurrency;
@@ -473,7 +484,11 @@ describe("GET /api/v1/maintenance/issues stage timing diagnostics & bounded phot
         currentSigningConcurrency--;
 
         response.setHeader("content-type", "application/json");
-        response.end(JSON.stringify({ signedURL: "https://storage.example.com/signed/single" }));
+        response.end(JSON.stringify(paths.map((p) => ({
+          error: null,
+          path: p,
+          signedURL: `/object/sign/maintenance-issue-photos/single/${p}?token=mock`,
+        }))));
         return;
       }
 
@@ -566,18 +581,23 @@ describe("GET /api/v1/maintenance/issues stage timing diagnostics & bounded phot
         return;
       }
 
-      if (request.url?.startsWith("/storage/v1/object/sign/maintenance-issue-photos/")) {
+      if (request.url === "/storage/v1/object/sign/maintenance-issue-photos") {
+        const parsed = raw ? JSON.parse(raw) as { paths?: string[] } : {};
+        const paths = Array.isArray(parsed.paths) ? parsed.paths : [];
         signingCalls++;
         currentSigningConcurrency++;
         if (currentSigningConcurrency > maxSigningConcurrency) {
           maxSigningConcurrency = currentSigningConcurrency;
         }
-        await new Promise((r) => setTimeout(r, 2));
+        await new Promise((r) => setTimeout(r, 5));
         currentSigningConcurrency--;
 
-        const path = request.url.replace("/storage/v1/object/sign/maintenance-issue-photos/", "").split("?")[0];
         response.setHeader("content-type", "application/json");
-        response.end(JSON.stringify({ signedURL: `https://storage.example.com/signed/${path}` }));
+        response.end(JSON.stringify(paths.map((p) => ({
+          error: null,
+          path: p,
+          signedURL: `/object/sign/maintenance-issue-photos/${p}?token=mock`,
+        }))));
         return;
       }
 
@@ -605,8 +625,9 @@ describe("GET /api/v1/maintenance/issues stage timing diagnostics & bounded phot
         timingCollector,
       }) as any;
 
-      assert.equal(signingCalls, 109);
-      assert.equal(maxSigningConcurrency, 6, "Concurrency must never exceed 6 during 109 signing calls");
+      // 109 attachments with batch size 100 => 2 batch HTTP requests
+      assert.equal(signingCalls, 2);
+      assert.ok(maxSigningConcurrency >= 1 && maxSigningConcurrency <= 6, "Concurrency must never exceed 6 during batch signing calls");
       assert.equal(timingCollector.attachmentCount, 109);
       assert.equal(timingCollector.issueCount, 51);
 
@@ -638,15 +659,15 @@ describe("GET /api/v1/maintenance/issues stage timing diagnostics & bounded phot
         return;
       }
 
-      if (request.url?.startsWith("/storage/v1/object/sign/maintenance-issue-photos/")) {
-        // Return 500 error for one photo, 200 for other
-        if (request.url.includes("issue1_before_1.jpg")) {
-          response.statusCode = 500;
-          response.end(JSON.stringify({ message: "Storage error" }));
-          return;
-        }
+      if (request.url === "/storage/v1/object/sign/maintenance-issue-photos") {
+        const parsed = raw ? JSON.parse(raw) as { paths?: string[] } : {};
+        const paths = Array.isArray(parsed.paths) ? parsed.paths : [];
         response.setHeader("content-type", "application/json");
-        response.end(JSON.stringify({ signedURL: "https://storage.example.com/signed/ok" }));
+        response.end(JSON.stringify(paths.map((p) =>
+          p.includes("issue1_before_1.jpg")
+            ? { error: "Storage error", path: p, signedURL: null }
+            : { error: null, path: p, signedURL: `/object/sign/maintenance-issue-photos/${p}?token=ok` },
+        )));
         return;
       }
 
@@ -729,10 +750,16 @@ describe("GET /api/v1/maintenance/issues stage timing diagnostics & bounded phot
         return;
       }
 
-      if (request.url?.startsWith("/storage/v1/object/sign/maintenance-issue-photos/")) {
+      if (request.url === "/storage/v1/object/sign/maintenance-issue-photos") {
+        const parsed = raw ? JSON.parse(raw) as { paths?: string[] } : {};
+        const paths = Array.isArray(parsed.paths) ? parsed.paths : [];
         await new Promise((r) => setTimeout(r, DELAY_MS));
         response.setHeader("content-type", "application/json");
-        response.end(JSON.stringify({ signedURL: "https://storage.example.com/signed/bench" }));
+        response.end(JSON.stringify(paths.map((p) => ({
+          error: null,
+          path: p,
+          signedURL: `/object/sign/maintenance-issue-photos/${p}?token=bench`,
+        }))));
         return;
       }
 

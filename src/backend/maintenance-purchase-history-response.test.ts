@@ -93,6 +93,16 @@ describe("Maintenance Purchase History public response boundary", () => {
           : { maintenance_purchases: [rpcPurchase], page: 1, page_size: 100, total_count: "1", has_more: false });
         return;
       }
+      if (path === "/storage/v1/object/sign/maintenance-purchase-receipts") {
+        const body = await readJsonBody(request);
+        const paths = Array.isArray(body.paths) ? body.paths : [];
+        writeJson(response, paths.map((p) => ({
+          error: null,
+          path: p,
+          signedURL: `/object/sign/maintenance-purchase-receipts/${p}?token=test`,
+        })));
+        return;
+      }
       if (path.startsWith("/storage/v1/object/sign/maintenance-purchase-receipts/")) {
         writeJson(response, { signedURL: "/object/sign/maintenance-purchase-receipts/receipt.pdf?token=test" });
         return;
