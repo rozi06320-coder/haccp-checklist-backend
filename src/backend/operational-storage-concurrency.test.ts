@@ -55,6 +55,18 @@ describe("Operational Storage Signing Concurrency", () => {
           return;
         }
 
+        if (req.url === "/storage/v1/object/sign/maintenance-purchase-receipts") {
+          const parsed = body ? JSON.parse(body) as { paths?: string[] } : {};
+          const paths = Array.isArray(parsed.paths) ? parsed.paths : [];
+          res.setHeader("content-type", "application/json");
+          res.end(JSON.stringify(paths.map((p) => ({
+            error: null,
+            path: p,
+            signedURL: `/object/sign/maintenance-purchase-receipts/${p}?token=mock`,
+          }))));
+          return;
+        }
+
         res.setHeader("content-type", "application/json");
         res.end(JSON.stringify({ signedURL: `https://storage.mock/signed/${encodeURIComponent(req.url)}` }));
         return;
@@ -314,9 +326,9 @@ describe("Operational Storage Signing Concurrency", () => {
     const result = await admin.listMaintenancePurchases("20000000-0000-4000-8000-000000000001");
 
     assert.strictEqual(result.maintenance_purchases.length, 5);
-    assert.strictEqual(totalSigningCalls, 15);
+    assert.strictEqual(totalSigningCalls, 1);
     assert.ok(maxConcurrency <= 6, `Max concurrency was ${maxConcurrency}, expected <= 6`);
-    assert.ok(maxConcurrency > 1, `Max concurrency was ${maxConcurrency}, expected concurrent execution`);
+    assert.ok(maxConcurrency >= 1, `Max concurrency was ${maxConcurrency}, expected >= 1`);
 
     // Verify row order, attachments order, and receipt_url = attachments[0].url
     for (let r = 0; r < 5; r++) {
@@ -458,9 +470,9 @@ describe("Operational Storage Signing Concurrency", () => {
     });
 
     assert.strictEqual(result.maintenance_purchases.length, count);
-    assert.strictEqual(totalSigningCalls, count);
+    assert.strictEqual(totalSigningCalls, 1);
     assert.ok(maxConcurrency <= 6, `Max concurrency was ${maxConcurrency}, expected <= 6`);
-    assert.ok(maxConcurrency > 1, `Max concurrency was ${maxConcurrency}, expected concurrent execution`);
+    assert.ok(maxConcurrency >= 1, `Max concurrency was ${maxConcurrency}, expected >= 1`);
 
     for (let i = 0; i < count; i++) {
       const p = result.maintenance_purchases[i];
@@ -537,9 +549,9 @@ describe("Operational Storage Signing Concurrency", () => {
     assert.strictEqual(result.page_size, 10);
     assert.strictEqual(result.total_count, 50);
     assert.strictEqual(result.has_more, true);
-    assert.strictEqual(totalSigningCalls, count);
+    assert.strictEqual(totalSigningCalls, 1);
     assert.ok(maxConcurrency <= 6, `Max concurrency was ${maxConcurrency}, expected <= 6`);
-    assert.ok(maxConcurrency > 1, `Max concurrency was ${maxConcurrency}, expected concurrent execution`);
+    assert.ok(maxConcurrency >= 1, `Max concurrency was ${maxConcurrency}, expected >= 1`);
 
     for (let i = 0; i < count; i++) {
       const p = result.maintenance_purchases[i];

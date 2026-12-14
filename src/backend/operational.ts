@@ -8,7 +8,9 @@ import { annualEvaluationDetailSchema, annualEvaluationWorkspaceSchema, type Ann
 import { monthlySupervisorEvaluationDetailSchema, monthlySupervisorEvaluationWorkspaceSchema, type MonthlySupervisorEvaluationScoreInput } from "../lib/contracts/monthly-supervisor-evaluation";
 import { employeeCountryCodes } from "../lib/employee-countries";
 import {
+  DEFAULT_STORAGE_SIGNING_BATCH_SIZE,
   DEFAULT_STORAGE_SIGNING_CONCURRENCY,
+  MAINTENANCE_ISSUE_PHOTO_SIGNING_BATCH_SIZE,
   MAINTENANCE_ISSUE_PHOTO_SIGNING_CONCURRENCY,
   mapWithBoundedConcurrency,
 } from "./concurrency";
@@ -579,7 +581,9 @@ const MAINTENANCE_ISSUE_PHOTO_SIGNED_URL_SECONDS = 5 * 60;
 export const MAX_MAINTENANCE_ISSUE_PHOTO_BYTES = 5 * 1024 * 1024;
 export const MAX_MAINTENANCE_ISSUE_PHOTOS = 3;
 export {
+  DEFAULT_STORAGE_SIGNING_BATCH_SIZE,
   DEFAULT_STORAGE_SIGNING_CONCURRENCY,
+  MAINTENANCE_ISSUE_PHOTO_SIGNING_BATCH_SIZE,
   MAINTENANCE_ISSUE_PHOTO_SIGNING_CONCURRENCY,
 };
 export const maintenanceIssuePhotoMime = z.enum(["image/jpeg", "image/png", "image/webp"]);
@@ -1290,6 +1294,55 @@ export function createOperationalAdmin(url: string, secretKey: string): Operatio
       target_branch_id: branchId,
     }));
   }
+  async function signStoragePathsBatch(
+    storage: {
+      createSignedUrls: (
+        paths: string[],
+        expiresIn: number,
+      ) => PromiseLike<{
+        data: Array<{ error: string | null; path: string | null; signedUrl: string | null }> | null;
+        error: unknown;
+      }>;
+    },
+    paths: readonly string[],
+    expiresInSeconds: number,
+  ): Promise<Map<string, string | null>> {
+    const signedByPath = new Map<string, string | null>();
+    const uniquePaths: string[] = [];
+    const seen = new Set<string>();
+    for (const rawPath of paths) {
+      if (!rawPath || rawPath.trim().length === 0) continue;
+      if (seen.has(rawPath)) continue;
+      seen.add(rawPath);
+      uniquePaths.push(rawPath);
+      signedByPath.set(rawPath, null);
+    }
+    if (uniquePaths.length === 0) return signedByPath;
+
+    const batches: string[][] = [];
+    for (let i = 0; i < uniquePaths.length; i += DEFAULT_STORAGE_SIGNING_BATCH_SIZE) {
+      batches.push(uniquePaths.slice(i, i + DEFAULT_STORAGE_SIGNING_BATCH_SIZE));
+    }
+
+    await mapWithBoundedConcurrency(
+      batches,
+      DEFAULT_STORAGE_SIGNING_CONCURRENCY,
+      async (batch) => {
+        try {
+          const result = await storage.createSignedUrls(batch, expiresInSeconds);
+          if (result.error || !Array.isArray(result.data)) return;
+          for (const entry of result.data) {
+            if (!entry.error && entry.path && entry.signedUrl && signedByPath.has(entry.path)) {
+              signedByPath.set(entry.path, entry.signedUrl);
+            }
+          }
+        } catch {
+          /* Preserve attachment metadata with url=null on batch signing failure; never fall back to per-object signing. */
+        }
+      },
+    );
+    return signedByPath;
+  }
   async function signMaintenanceReceipt(path:string|null){if(!path)return null;try{const result=await maintenanceReceiptStorage.createSignedUrl(path,PURCHASE_INVOICE_SIGNED_URL_SECONDS);return result.error||!result.data?.signedUrl?null:result.data.signedUrl;}catch{return null;}}
   async function signPurchaseRequestAttachment(path:string|null){if(!path)return null;try{const result=await purchaseRequestAttachmentStorage.createSignedUrl(path,PURCHASE_INVOICE_SIGNED_URL_SECONDS);return result.error||!result.data?.signedUrl?null:result.data.signedUrl;}catch{return null;}}
   async function signPurchaseRequestProductPhoto(path:string|null){if(!path)return null;try{const result=await purchaseRequestProductPhotoStorage.createSignedUrl(path,PURCHASE_REQUEST_PRODUCT_PHOTO_SIGNED_URL_SECONDS);return result.error||!result.data?.signedUrl?null:result.data.signedUrl;}catch{return null;}}
@@ -1531,23 +1584,21 @@ export function createOperationalAdmin(url: string, secretKey: string): Operatio
       }
     });
 
-    const signedResults = await mapWithBoundedConcurrency(
-      tasks,
-      DEFAULT_STORAGE_SIGNING_CONCURRENCY,
-      async (task) => ({
-        ...task,
-        url: await signMaintenanceReceipt(task.path),
-      }),
+    const signedByPath = await signStoragePathsBatch(
+      maintenanceReceiptStorage,
+      tasks.map((task) => task.path),
+      PURCHASE_INVOICE_SIGNED_URL_SECONDS,
     );
 
     const attachmentUrlMap = new Map<string, string | null>();
     const fallbackUrlMap = new Map<number, string | null>();
 
-    for (const result of signedResults) {
-      if (result.kind === 'attachment') {
-        attachmentUrlMap.set(`${result.rowIndex}:${result.attachmentIndex}`, result.url);
+    for (const task of tasks) {
+      const url = signedByPath.get(task.path) ?? null;
+      if (task.kind === 'attachment') {
+        attachmentUrlMap.set(`${task.rowIndex}:${task.attachmentIndex}`, url);
       } else {
-        fallbackUrlMap.set(result.rowIndex, result.url);
+        fallbackUrlMap.set(task.rowIndex, url);
       }
     }
 
@@ -1819,29 +1870,22 @@ export function createOperationalAdmin(url: string, secretKey: string): Operatio
     }
     const photosByIssue=new Map<string,{before_photos:unknown[];after_photos:unknown[]}>();
     const signingStart = performance.now();
-    const signedAttachments = await mapWithBoundedConcurrency(
-      attachments,
-      MAINTENANCE_ISSUE_PHOTO_SIGNING_CONCURRENCY,
-      async (attachment) => {
-        const url = await signMaintenanceIssuePhoto(attachment.storage_path);
-        const safePhoto = {
-          url,
-          mime_type: attachment.mime_type,
-          size_bytes: attachment.size_bytes === null ? null : Number(attachment.size_bytes),
-          original_filename: attachment.original_filename,
-        };
-        return {
-          maintenance_issue_id: attachment.maintenance_issue_id,
-          attachment_type: attachment.attachment_type,
-          safePhoto,
-        };
-      },
+    const signedByPath = await signStoragePathsBatch(
+      maintenanceIssuePhotoStorage,
+      attachments.map((attachment) => attachment.storage_path),
+      MAINTENANCE_ISSUE_PHOTO_SIGNED_URL_SECONDS,
     );
-    for (const item of signedAttachments) {
-      const current = photosByIssue.get(item.maintenance_issue_id) ?? { before_photos: [], after_photos: [] };
-      if (item.attachment_type === "issue") current.before_photos.push(item.safePhoto);
-      else current.after_photos.push(item.safePhoto);
-      photosByIssue.set(item.maintenance_issue_id, current);
+    for (const attachment of attachments) {
+      const safePhoto = {
+        url: signedByPath.get(attachment.storage_path) ?? null,
+        mime_type: attachment.mime_type,
+        size_bytes: attachment.size_bytes === null ? null : Number(attachment.size_bytes),
+        original_filename: attachment.original_filename,
+      };
+      const current = photosByIssue.get(attachment.maintenance_issue_id) ?? { before_photos: [], after_photos: [] };
+      if (attachment.attachment_type === "issue") current.before_photos.push(safePhoto);
+      else current.after_photos.push(safePhoto);
+      photosByIssue.set(attachment.maintenance_issue_id, current);
     }
     if (timingCollector) {
       timingCollector.attachmentSigningMs = Math.round((performance.now() - signingStart) * 100) / 100;
