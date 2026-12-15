@@ -44,6 +44,7 @@ const environmentSchema = z
     BRANCH_DAY_OFF_ENABLED: disabledByDefaultFlag,
     CUSTOM_COLD_STORAGE_SCHEDULE_ENABLED: disabledByDefaultFlag,
     EMPLOYEE_LEFT_COMPANY_DATE_ENABLED: disabledByDefaultFlag,
+    MAINTENANCE_PAGINATION_ENABLED: disabledByDefaultFlag,
     SUPERVISOR_NOTIFICATION_SCHEDULER_SECRET: z.string().min(32).max(4_096).optional(),
     TRAINING_ORGANIZATION_SLUG: z.string().trim().toLowerCase().min(1).max(120).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).optional(),
     TRAINING_LEARNER_AUTH_ENABLED: disabledByDefaultFlag,
@@ -134,6 +135,7 @@ export type BackendConfig = {
   branchDayOffEnabled?: boolean;
   customColdStorageScheduleEnabled?: boolean;
   employeeLeftCompanyDateEnabled?: boolean;
+  maintenancePaginationEnabled?: boolean;
   trainingOrganizationSlug?: string;
   trainingLearnerAuthEnabled?: boolean;
   trainingDbCurriculumEnabled?: boolean;
@@ -189,6 +191,7 @@ export function loadBackendConfig(
     branchDayOffEnabled: result.data.BRANCH_DAY_OFF_ENABLED,
     customColdStorageScheduleEnabled: result.data.CUSTOM_COLD_STORAGE_SCHEDULE_ENABLED,
     employeeLeftCompanyDateEnabled: result.data.EMPLOYEE_LEFT_COMPANY_DATE_ENABLED,
+    maintenancePaginationEnabled: result.data.MAINTENANCE_PAGINATION_ENABLED,
     trainingOrganizationSlug: result.data.TRAINING_ORGANIZATION_SLUG,
     trainingLearnerAuthEnabled: result.data.TRAINING_LEARNER_AUTH_ENABLED,
     trainingDbCurriculumEnabled: result.data.TRAINING_DB_CURRICULUM_ENABLED,
