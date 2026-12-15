@@ -164,6 +164,19 @@ const defaultStatusCounts = {
   all: 1,
 };
 
+const defaultStatusCountsV2 = {
+  ...defaultStatusCounts,
+  urgent_high: 1,
+};
+
+const defaultDateCounts = {
+  reference_date: "2026-12-15",
+  yesterday_date: "2026-12-14",
+  all: 1,
+  today: 1,
+  yesterday: 0,
+};
+
 function createDeps(options: {
   rpcHandler?: (name: string, params: Record<string, unknown>) => Promise<{ data: unknown; error: { code?: string; message?: string } | null }>;
   signUrlHandler?: (path: string, expiresIn: number) => Promise<{ data: { signedUrl: string } | null; error: unknown }>;
@@ -262,7 +275,7 @@ function createDeps(options: {
 
 function readinessProbeOk(name: string, params: Record<string, unknown>) {
   if (
-    (name.endsWith("_page") && params.requested_page_size === 0)
+    ((name.endsWith("_page") || name.endsWith("_page_v2")) && params.requested_page_size === 0)
     || (name.endsWith("_detail") && params.target_issue_id === null)
     || (name.endsWith("_attachment_for_read") && params.target_issue_id === null)
   ) {
@@ -385,7 +398,21 @@ describe("Phase 4B Maintenance pagination, detail & on-demand read-url API", () 
           const probe = readinessProbeOk(name, params);
           if (probe) return probe;
           seenRpcCalls.push({ name, params });
-          if (name === "list_maintenance_issues_page" || name === "list_supervisor_maintenance_issues_page") {
+          if (name === "list_maintenance_issues_page_v2") {
+            return {
+              data: {
+                maintenance_issues: [makeSummaryRow(ids.issue1)],
+                page_size: Number(params.requested_page_size ?? 25),
+                has_more: true,
+                next_cursor: { created_at: "2026-12-14T10:00:00.000Z", id: ids.issue1 },
+                total_count: params.include_counts === false ? null : 1,
+                status_counts: params.include_counts === false ? null : defaultStatusCountsV2,
+                date_counts: params.include_counts === false ? null : defaultDateCounts,
+              },
+              error: null,
+            };
+          }
+          if (name === "list_supervisor_maintenance_issues_page") {
             return {
               data: {
                 maintenance_issues: [makeSummaryRow(ids.issue1)],
@@ -398,7 +425,7 @@ describe("Phase 4B Maintenance pagination, detail & on-demand read-url API", () 
               error: null,
             };
           }
-          if (name === "list_managed_maintenance_issues_page") {
+          if (name === "list_managed_maintenance_issues_page_v2") {
             const { assigned_to, ...managedSummary } = makeSummaryRow(ids.issue1);
             void assigned_to;
             return {
@@ -408,7 +435,7 @@ describe("Phase 4B Maintenance pagination, detail & on-demand read-url API", () 
                 has_more: false,
                 next_cursor: null,
                 total_count: 1,
-                status_counts: defaultStatusCounts,
+                status_counts: defaultStatusCountsV2,
               },
               error: null,
             };
@@ -468,7 +495,7 @@ describe("Phase 4B Maintenance pagination, detail & on-demand read-url API", () 
     assert.equal(storageCalls, 0);
 
     // Verify Maintenance identity supplied ONLY actor_user_id (never both)
-    const maintRpc = seenRpcCalls.find((c) => c.name === "list_maintenance_issues_page");
+    const maintRpc = seenRpcCalls.find((c) => c.name === "list_maintenance_issues_page_v2");
     assert.equal(maintRpc?.params.actor_user_id, ids.maintUser);
     assert.equal(maintRpc?.params.access_user_id, null);
   });
@@ -624,7 +651,7 @@ describe("Phase 4B Maintenance pagination, detail & on-demand read-url API", () 
               error: null,
             };
           }
-          if (name === "list_maintenance_issues_page") {
+          if (name === "list_maintenance_issues_page_v2") {
             assert.equal(params.actor_user_id, null);
             assert.equal(params.access_user_id, ids.accessUser);
             return {
@@ -634,7 +661,8 @@ describe("Phase 4B Maintenance pagination, detail & on-demand read-url API", () 
                 has_more: false,
                 next_cursor: null,
                 total_count: 0,
-                status_counts: { ...defaultStatusCounts, new: 0, open: 0, all: 0 },
+                status_counts: { ...defaultStatusCountsV2, new: 0, open: 0, urgent_high: 0, all: 0 },
+                date_counts: { ...defaultDateCounts, all: 0, today: 0, yesterday: 0 },
               },
               error: null,
             };
@@ -734,7 +762,7 @@ describe("Phase 4B Maintenance pagination, detail & on-demand read-url API", () 
             const probe = readinessProbeOk(name, params);
             if (probe) return probe;
             rpcCount += 1;
-            if (name === "list_maintenance_issues_page") {
+            if (name === "list_maintenance_issues_page_v2") {
               return {
                 data: {
                   maintenance_issues: summaryPage,
@@ -742,7 +770,8 @@ describe("Phase 4B Maintenance pagination, detail & on-demand read-url API", () 
                   has_more: true,
                   next_cursor: { created_at: "2026-12-14T10:00:00.000Z", id: summaryPage[24].id },
                   total_count: params.include_counts === false ? null : fixture.issues,
-                  status_counts: params.include_counts === false ? null : { ...defaultStatusCounts, all: fixture.issues, open: fixture.issues, new: fixture.issues },
+                  status_counts: params.include_counts === false ? null : { ...defaultStatusCountsV2, all: fixture.issues, open: fixture.issues, new: fixture.issues },
+                  date_counts: params.include_counts === false ? null : { ...defaultDateCounts, all: fixture.issues, today: fixture.issues },
                 },
                 error: null,
               };
@@ -829,7 +858,7 @@ describe("Phase 4B Maintenance pagination, detail & on-demand read-url API", () 
             await new Promise((resolve) => setTimeout(resolve, 10));
             return probe;
           }
-          if (name === "list_maintenance_issues_page") {
+          if (name === "list_maintenance_issues_page_v2") {
             return {
               data: {
                 maintenance_issues: [],
@@ -837,7 +866,8 @@ describe("Phase 4B Maintenance pagination, detail & on-demand read-url API", () 
                 has_more: false,
                 next_cursor: null,
                 total_count: 0,
-                status_counts: { ...defaultStatusCounts, new: 0, open: 0, all: 0 },
+                status_counts: { ...defaultStatusCountsV2, new: 0, open: 0, urgent_high: 0, all: 0 },
+                date_counts: { ...defaultDateCounts, all: 0, today: 0, yesterday: 0 },
               },
               error: null,
             };
@@ -913,14 +943,16 @@ describe("Phase 4B Maintenance pagination, detail & on-demand read-url API", () 
         rpcHandler: async (name, params) => {
           const probe = readinessProbeOk(name, params);
           if (probe) return probe;
-          if (name === "list_maintenance_issues_page" || name === "list_supervisor_maintenance_issues_page" || name === "list_managed_maintenance_issues_page") {
+          if (name === "list_maintenance_issues_page_v2" || name === "list_supervisor_maintenance_issues_page" || name === "list_managed_maintenance_issues_page_v2") {
             seenCursors.push((params.cursor_created_at as string | null) ?? null);
+            const isManaged = name === "list_managed_maintenance_issues_page_v2";
+            const isMaintV2 = name === "list_maintenance_issues_page_v2";
             return {
               data: {
                 maintenance_issues: params.cursor_created_at ? [] : [
-                  makeSummaryRow(ids.issue1, { created_at: micro1, ...(name === "list_managed_maintenance_issues_page" ? {} : {}) }),
+                  makeSummaryRow(ids.issue1, { created_at: micro1 }),
                 ].map((row) => {
-                  if (name === "list_managed_maintenance_issues_page") {
+                  if (isManaged) {
                     const { assigned_to, ...managed } = row;
                     void assigned_to;
                     return managed;
@@ -931,7 +963,8 @@ describe("Phase 4B Maintenance pagination, detail & on-demand read-url API", () 
                 has_more: !params.cursor_created_at,
                 next_cursor: params.cursor_created_at ? null : { created_at: micro1, id: ids.issue1 },
                 total_count: 1,
-                status_counts: defaultStatusCounts,
+                status_counts: name === "list_supervisor_maintenance_issues_page" ? defaultStatusCounts : defaultStatusCountsV2,
+                ...(isMaintV2 ? { date_counts: defaultDateCounts } : {}),
               },
               error: null,
             };
@@ -1038,5 +1071,142 @@ describe("Phase 4B Maintenance pagination, detail & on-demand read-url API", () 
     assert.equal(detail.json.maintenance_issue.before_photos[0].id, ids.att1);
     assert.equal(detail.json.maintenance_issue.before_photos[0].url, null);
     assert.equal("storage_path" in detail.json.maintenance_issue.before_photos[0], false);
+  });
+
+  it("Phase 4D v2 RPCs support location_scope=office/branch, reject branch_id+office, return urgent_high and date_counts, and keep supervisor branch-only", async () => {
+    const rpcCalls: Array<{ name: string; params: Record<string, unknown> }> = [];
+    const app = createApp(
+      baseConfig,
+      createDeps({
+        rpcHandler: async (name, params) => {
+          const probe = readinessProbeOk(name, params);
+          if (probe) return probe;
+          rpcCalls.push({ name, params });
+          if (name === "list_maintenance_issues_page_v2") {
+            return {
+              data: {
+                maintenance_issues: [
+                  makeSummaryRow(ids.issue1, {
+                    branch_id: null,
+                    branch_name: "Office",
+                    location_scope: "office",
+                    priority: "urgent",
+                  }),
+                ],
+                page_size: 25,
+                has_more: false,
+                next_cursor: null,
+                total_count: params.include_counts === false ? null : 12,
+                status_counts: params.include_counts === false ? null : { ...defaultStatusCountsV2, urgent_high: 4, all: 12 },
+                date_counts: params.include_counts === false ? null : {
+                  reference_date: "2026-12-15",
+                  yesterday_date: "2026-12-14",
+                  all: 12,
+                  today: 3,
+                  yesterday: 2,
+                },
+              },
+              error: null,
+            };
+          }
+          if (name === "list_managed_maintenance_issues_page_v2") {
+            const { assigned_to, ...managed } = makeSummaryRow(ids.issue1, {
+              branch_id: null,
+              branch_name: "Office",
+              location_scope: "office",
+              priority: "high",
+            });
+            void assigned_to;
+            return {
+              data: {
+                maintenance_issues: [managed],
+                page_size: 25,
+                has_more: false,
+                next_cursor: null,
+                total_count: params.include_counts === false ? null : 9,
+                status_counts: params.include_counts === false ? null : { ...defaultStatusCountsV2, urgent_high: 3, all: 9 },
+              },
+              error: null,
+            };
+          }
+          if (name === "list_supervisor_maintenance_issues_page") {
+            return {
+              data: {
+                maintenance_issues: [makeSummaryRow(ids.issue1)],
+                page_size: 25,
+                has_more: false,
+                next_cursor: null,
+                total_count: 1,
+                status_counts: defaultStatusCounts,
+              },
+              error: null,
+            };
+          }
+          return { data: [], error: null };
+        },
+      }),
+    );
+
+    // Reject conflicting branch_id + location_scope=office on Maintenance and Manager
+    const conflictMaint = await dispatch(app, "GET", `/api/v1/maintenance/issues?branch_id=${ids.branchA}&location_scope=office`, {
+      token: "maint",
+      headers: { "X-Maintenance-Contract": "phase2" },
+    });
+    assert.equal(conflictMaint.status, 400);
+
+    const conflictMgr = await dispatch(app, "GET", `/api/v1/management/organizations/${ids.orgA}/maintenance-issues?branch_id=${ids.branchA}&location_scope=office`, {
+      token: "mgr",
+      headers: { "X-Maintenance-Contract": "phase2" },
+    });
+    assert.equal(conflictMgr.status, 400);
+
+    // Supervisor rejects location_scope
+    const supLocationScope = await dispatch(app, "GET", `/api/v1/supervisor/branches/${ids.branchA}/maintenance-issues?location_scope=office`, {
+      token: "sup",
+      headers: { "X-Maintenance-Contract": "phase2" },
+    });
+    assert.equal(supLocationScope.status, 400);
+
+    // Maintenance location_scope=office returns urgent_high + date_counts
+    const maintOffice = await dispatch(app, "GET", "/api/v1/maintenance/issues?location_scope=office", {
+      token: "maint",
+      headers: { "X-Maintenance-Contract": "phase2" },
+    });
+    assert.equal(maintOffice.status, 200);
+    assert.equal(maintOffice.json.status_counts.urgent_high, 4);
+    assert.equal(maintOffice.json.date_counts.reference_date, "2026-12-15");
+    assert.equal(maintOffice.json.date_counts.today, 3);
+    assert.equal(rpcCalls.at(-1)?.name, "list_maintenance_issues_page_v2");
+    assert.equal(rpcCalls.at(-1)?.params.location_scope_filter, "office");
+
+    // Maintenance include_counts=false returns null counts
+    const maintNoCounts = await dispatch(app, "GET", "/api/v1/maintenance/issues?include_counts=false", {
+      token: "maint",
+      headers: { "X-Maintenance-Contract": "phase2" },
+    });
+    assert.equal(maintNoCounts.status, 200);
+    assert.equal(maintNoCounts.json.total_count, null);
+    assert.equal(maintNoCounts.json.status_counts, null);
+    assert.equal(maintNoCounts.json.date_counts, null);
+
+    // Manager location_scope=office returns urgent_high without date_counts
+    const mgrOffice = await dispatch(app, "GET", `/api/v1/management/organizations/${ids.orgA}/maintenance-issues?location_scope=office`, {
+      token: "mgr",
+      headers: { "X-Maintenance-Contract": "phase2" },
+    });
+    assert.equal(mgrOffice.status, 200);
+    assert.equal(mgrOffice.json.status_counts.urgent_high, 3);
+    assert.equal("date_counts" in mgrOffice.json, false);
+    assert.equal(rpcCalls.at(-1)?.name, "list_managed_maintenance_issues_page_v2");
+    assert.equal(rpcCalls.at(-1)?.params.location_scope_filter, "office");
+
+    // Supervisor succeeds without urgent_high or date_counts
+    const supOk = await dispatch(app, "GET", `/api/v1/supervisor/branches/${ids.branchA}/maintenance-issues`, {
+      token: "sup",
+      headers: { "X-Maintenance-Contract": "phase2" },
+    });
+    assert.equal(supOk.status, 200);
+    assert.equal("urgent_high" in supOk.json.status_counts, false);
+    assert.equal("date_counts" in supOk.json, false);
   });
 });
