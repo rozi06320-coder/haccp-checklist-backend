@@ -3,6 +3,15 @@ import { createHash, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { createClient } from "@supabase/supabase-js";
 import { z } from "zod";
+import {
+  SALES_TRACKING_PHOTO_EXPORT_MAX_BYTES,
+  SALES_TRACKING_PHOTO_EXPORT_MAX_PHOTOS,
+  SALES_TRACKING_PHOTO_EXPORT_MAX_SINGLE_FILE_BYTES,
+  SalesTrackingPhotoExportLimitError,
+  type SalesTrackingExportAttachmentMetadata,
+  type SalesTrackingExportMetadataResult,
+  type SalesTrackingExportObjectDownloadResult,
+} from "./sales-tracking-photo-export";
 import { managementSalesTrackingMonthlySummarySchema } from "../lib/contracts/management-sales-tracking-monthly";
 import {
   managementSalesTrackingEvidencePageSchema,
@@ -327,6 +336,8 @@ export type ChecklistPersistence = {
   getManagedSalesTrackingPeriodSummary?(input:{actorUserId:string;organizationId:string;dateFrom:string;dateTo:string;branchId?:string|null}):Promise<ManagementSalesTrackingPeriodSummary>;
   listManagedSalesTrackingPeriodEvidence?(input:{actorUserId:string;organizationId:string;dateFrom:string;dateTo:string;branchId?:string|null;pageSize:number;cursor:SalesTrackingPeriodCursor|null}):Promise<unknown>;
   renewManagedSalesTrackingPeriodEvidence?(input:{actorUserId:string;organizationId:string;dateFrom:string;dateTo:string;branchId?:string|null;attachmentIds:string[]}):Promise<unknown>;
+  listManagedSalesTrackingPeriodEvidenceExportMetadata?(input:{actorUserId:string;organizationId:string;dateFrom:string;dateTo:string;branchId?:string|null;maxPhotos?:number;maxBytes?:number}):Promise<SalesTrackingExportMetadataResult>;
+  downloadSalesTrackingEvidenceObject?(storagePath:string,signal?:AbortSignal,maxBytes?:number):Promise<SalesTrackingExportObjectDownloadResult>;
   listManagedDailyInventoryReconciliation?(input:{actorUserId:string;organizationId:string;fromDate:string;toDate:string;branchId?:string|null;inventoryItemId?:string|null;page?:number;pageSize?:number}):Promise<unknown>;
   listManagedDailyInventoryBranchOverview?(input:{actorUserId:string;organizationId:string;businessDate:string;branchId?:string|null;attentionFilter?:string|null}):Promise<unknown>;
   listManagedProductSalesUsage?(input:{actorUserId:string;organizationId:string;fromDate:string;toDate:string;branchId?:string|null;inventoryItemId?:string|null;page?:number;pageSize?:number}):Promise<unknown>;
@@ -1382,6 +1393,139 @@ export function createChecklistPersistence(
      signed_url_expires_at:expiresAt,
      results:results.map((result)=>finalAuthorizedIds.has(result.attachment_id)?result:{attachment_id:result.attachment_id,availability:"not_available" as const,signed_url:null}),
    });
+  },
+  async listManagedSalesTrackingPeriodEvidenceExportMetadata(input){
+   const maxPhotos=input.maxPhotos??SALES_TRACKING_PHOTO_EXPORT_MAX_PHOTOS;
+   const maxBytes=input.maxBytes??SALES_TRACKING_PHOTO_EXPORT_MAX_BYTES;
+   const pageSize=50;
+   const allItems:SalesTrackingExportAttachmentMetadata[]=[];
+   let authorityRevision:string|null=null;
+   let totalBytes=0;
+   let cursor:{business_date:string;branch_id:string;report_id:string;display_order:number;attachment_id:string;authority_revision:string}|null=null;
+
+   for(;;){
+    const raw=salesTrackingPeriodEvidenceRpc.parse(await rpc("list_managed_sales_tracking_period_evidence",{
+     actor_user_id:input.actorUserId,
+     target_organization_id:input.organizationId,
+     from_date:input.dateFrom,
+     to_date:input.dateTo,
+     branch_filter:input.branchId??null,
+     requested_limit:pageSize+1,
+     cursor_business_date:cursor?.business_date??null,
+     cursor_branch_id:cursor?.branch_id??null,
+     cursor_report_id:cursor?.report_id??null,
+     cursor_display_order:cursor?.display_order??null,
+     cursor_attachment_id:cursor?.attachment_id??null,
+     cursor_authority_revision:cursor?.authority_revision??null,
+    }));
+
+    if(authorityRevision===null){
+     authorityRevision=raw.authority_revision;
+    }else if(authorityRevision!==raw.authority_revision){
+     throw new ChecklistConflictError("40001");
+    }
+
+    const hasMore=raw.items.length>pageSize;
+    const pageItems=raw.items.slice(0,pageSize);
+    for(const item of pageItems){
+     allItems.push(item);
+     totalBytes+=item.size_bytes;
+     if(allItems.length>maxPhotos){
+      throw new SalesTrackingPhotoExportLimitError("too_many_photos",`Export exceeds maximum of ${maxPhotos} photos.`);
+     }
+     if(totalBytes>maxBytes){
+      throw new SalesTrackingPhotoExportLimitError("too_many_bytes",`Export exceeds maximum total size of ${Math.floor(maxBytes/(1024*1024))} MiB.`);
+     }
+    }
+
+    if(!hasMore||pageItems.length===0){
+     break;
+    }
+
+    const last=pageItems.at(-1)!;
+    cursor={
+     business_date:last.business_date,
+     branch_id:last.branch_id,
+     report_id:last.report_id,
+     display_order:last.display_order,
+     attachment_id:last.attachment_id,
+     authority_revision:authorityRevision,
+    };
+   }
+
+   return{
+    authority_revision:authorityRevision??"",
+    items:allItems,
+    total_bytes:totalBytes,
+   };
+  },
+  async downloadSalesTrackingEvidenceObject(storagePath,signal,maxBytes){
+   const byteCap=Math.min(maxBytes??SALES_TRACKING_PHOTO_EXPORT_MAX_SINGLE_FILE_BYTES,SALES_TRACKING_PHOTO_EXPORT_MAX_SINGLE_FILE_BYTES);
+   try{
+    const encodedPath=storagePath.split("/").map((segment)=>encodeURIComponent(segment)).join("/");
+    const objectUrl=`${url.replace(/\/+$/,"")}/storage/v1/object/${SALES_TRACKING_EVIDENCE_BUCKET}/${encodedPath}`;
+    const response=await runWithStorageSignal(signal,()=>customStorageFetch(objectUrl,{
+     method:"GET",
+     headers:{
+      Authorization:`Bearer ${secretKey}`,
+      apikey:secretKey,
+     },
+     signal,
+    }));
+    if(!response.ok){
+     if(response.body){try{await response.body.cancel();}catch{}}
+     if(response.status===404||response.status===400){
+      return{ok:false,reason:"missing_object"};
+     }
+     return{ok:false,reason:"storage_error"};
+    }
+    const contentLengthHeader=response.headers.get("content-length");
+    if(contentLengthHeader){
+     const declaredLength=Number(contentLengthHeader);
+     if(Number.isFinite(declaredLength)&&declaredLength>byteCap){
+      if(response.body){try{await response.body.cancel();}catch{}}
+      return{ok:false,reason:"too_large"};
+     }
+    }
+    if(!response.body){
+     return{ok:false,reason:"storage_error"};
+    }
+    const reader=response.body.getReader();
+    const chunks:Uint8Array[]=[];
+    let received=0;
+    try{
+     for(;;){
+      if(signal?.aborted){
+       await reader.cancel().catch(()=>undefined);
+       return{ok:false,reason:"timeout"};
+      }
+      const{done,value}=await reader.read();
+      if(done)break;
+      if(!value||value.byteLength===0)continue;
+      received+=value.byteLength;
+      if(received>byteCap){
+       await reader.cancel().catch(()=>undefined);
+       return{ok:false,reason:"too_large"};
+      }
+      chunks.push(value);
+     }
+    }finally{
+     try{reader.releaseLock();}catch{}
+    }
+    const out=new Uint8Array(received);
+    let offset=0;
+    for(const chunk of chunks){
+     out.set(chunk,offset);
+     offset+=chunk.byteLength;
+    }
+    return{ok:true,bytes:out};
+   }catch(error){
+    const message=error instanceof Error?error.message.toLowerCase():"";
+    if(signal?.aborted||message.includes("timeout")||message.includes("deadline")||message.includes("abort")){
+     return{ok:false,reason:"timeout"};
+    }
+    return{ok:false,reason:"storage_error"};
+   }
   },
   async listManagedInventoryItemsReports(input){
    return managedInventoryItemsReports.parse(await rpc("list_managed_inventory_items_reports",{actor_user_id:input.actorUserId,target_organization_id:input.organizationId,target_inventory_month:input.inventoryMonth,optional_branch_id:input.branchId??null}));
