@@ -739,8 +739,91 @@ const managedMaintenanceIssueRowSchema=maintenanceIssueResponseRowSchema.omit({a
 const managedMaintenanceIssueListResponseSchema=z.object({maintenance_issues:z.array(managedMaintenanceIssueRowSchema).max(1000)}).strict();
 const managedMaintenanceIssueLegacyRowSchema=maintenanceIssueLegacyResponseRowSchema.omit({assigned_to:true}).strict();
 const managedMaintenanceIssueLegacyListResponseSchema=z.object({maintenance_issues:z.array(managedMaintenanceIssueLegacyRowSchema).max(1000)}).strict();
-type MaintenanceContract="legacy"|"phase1";
+const maintenanceIssueLocationScopeSchema = z.enum(["branch", "office"]);
+const maintenanceIssueSummaryResponseRowSchema = z.object({
+  id: z.uuid(),
+  branch_id: z.uuid().nullable(),
+  branch_name: z.string(),
+  location_scope: maintenanceIssueLocationScopeSchema,
+  title: z.string(),
+  category: maintenanceIssueCategorySchema,
+  priority: maintenanceIssuePrioritySchema,
+  status: maintenanceIssueStatusSchema,
+  description: z.string().nullable(),
+  location: z.string().nullable(),
+  reported_by: z.uuid(),
+  reporter_name: z.string().nullable(),
+  assigned_to: z.uuid().nullable(),
+  responsible_person_name: z.string().nullable().optional().default(null),
+  revision: z.number().int().nonnegative(),
+  planned_repair_date: dateOnlySchema.nullable(),
+  created_at: z.string(),
+  updated_at: z.string(),
+  before_photo_count: z.number().int().nonnegative(),
+  after_photo_count: z.number().int().nonnegative(),
+  update_count: z.number().int().nonnegative(),
+  latest_update_at: z.string().nullable(),
+  latest_update_status: maintenanceIssueStatusSchema.nullable(),
+}).strict();
+const managedMaintenanceIssueSummaryResponseRowSchema = maintenanceIssueSummaryResponseRowSchema.omit({ assigned_to: true }).strict();
+const maintenanceIssueStatusCountsResponseSchema = z.object({
+  new: z.number().int().nonnegative(),
+  in_progress: z.number().int().nonnegative(),
+  waiting_parts: z.number().int().nonnegative(),
+  resolved: z.number().int().nonnegative(),
+  closed: z.number().int().nonnegative(),
+  open: z.number().int().nonnegative(),
+  completed: z.number().int().nonnegative(),
+  all: z.number().int().nonnegative(),
+}).strict();
+const maintenanceIssuePageCursorResponseSchema = z.object({
+  created_at: z.string().min(1),
+  id: z.uuid(),
+}).strict();
+const maintenanceIssuePageResponseSchema = z.object({
+  maintenance_issues: z.array(maintenanceIssueSummaryResponseRowSchema).max(100),
+  page_size: z.number().int().min(1).max(100),
+  has_more: z.boolean(),
+  next_cursor: maintenanceIssuePageCursorResponseSchema.nullable(),
+  total_count: z.number().int().nonnegative().nullable(),
+  status_counts: maintenanceIssueStatusCountsResponseSchema.nullable(),
+}).strict();
+const managedMaintenanceIssuePageResponseSchema = maintenanceIssuePageResponseSchema.extend({
+  maintenance_issues: z.array(managedMaintenanceIssueSummaryResponseRowSchema).max(100),
+}).strict();
+const maintenanceIssueDetailPhotoResponseSchema = z.object({
+  id: z.uuid(),
+  url: z.string().nullable(),
+  mime_type: z.string().nullable(),
+  size_bytes: z.number().nullable(),
+  original_filename: z.string().nullable(),
+  attachment_position: z.number().int().min(1).max(MAX_MAINTENANCE_ISSUE_PHOTOS),
+  created_at: z.string(),
+}).strict();
+const maintenanceIssueDetailResponseRowSchema = maintenanceIssueResponseRowSchema.omit({
+  before_photos: true,
+  after_photos: true,
+}).extend({
+  location_scope: maintenanceIssueLocationScopeSchema,
+  before_photos: z.array(maintenanceIssueDetailPhotoResponseSchema).max(MAX_MAINTENANCE_ISSUE_PHOTOS).default([]),
+  after_photos: z.array(maintenanceIssueDetailPhotoResponseSchema).max(MAX_MAINTENANCE_ISSUE_PHOTOS).default([]),
+}).strict();
+const managedMaintenanceIssueDetailResponseRowSchema = maintenanceIssueDetailResponseRowSchema.omit({ assigned_to: true }).strict();
+const maintenanceIssueDetailResponseSchema = z.object({
+  maintenance_issue: maintenanceIssueDetailResponseRowSchema,
+}).strict();
+const managedMaintenanceIssueDetailResponseSchema = z.object({
+  maintenance_issue: managedMaintenanceIssueDetailResponseRowSchema,
+}).strict();
+type MaintenanceContract="legacy"|"phase1"|"phase2";
 function maintenanceContract(request:Request):MaintenanceContract{
+  const value=request.header("X-Maintenance-Contract");
+  if(value===undefined||value==="")return"legacy";
+  if(value==="phase1")return"phase1";
+  if(value==="phase2")return"phase2";
+  throw new HttpError(400,"bad_request","The Maintenance contract is invalid.");
+}
+function maintenanceMutationContract(request:Request):"legacy"|"phase1"{
   const value=request.header("X-Maintenance-Contract");
   if(value===undefined||value==="")return"legacy";
   if(value==="phase1")return"phase1";
@@ -1073,6 +1156,37 @@ const supervisorSupplierReceivingQuerySchema=z.object({date_from:dateOnlySchema.
 const managedPurchaseLogQuerySchema=z.object({branch_id:z.uuid().optional(),category:z.enum(["stationery","kitchen","equipment","food_item","other"]).optional(),payment_status:purchaseLogPaymentStatusSchema.optional(),date_from:dateOnlySchema.optional(),date_to:dateOnlySchema.optional()}).strict().refine((value)=>!value.date_from||!value.date_to||value.date_from<=value.date_to);
 const managedSupplierReceivingQuerySchema=z.object({branch_id:z.uuid().optional(),category:supplierReceivingCategorySchema.optional(),supplier_id:z.uuid().optional(),date_from:dateOnlySchema.optional(),date_to:dateOnlySchema.optional()}).strict().refine((value)=>!value.date_from||!value.date_to||value.date_from<=value.date_to);
 const managedMaintenanceIssueQuerySchema=z.object({branch_id:z.uuid().optional(),status:maintenanceIssueStatusSchema.optional(),priority:maintenanceIssuePrioritySchema.optional(),category:maintenanceIssueCategorySchema.optional(),date_from:dateOnlySchema.optional(),date_to:dateOnlySchema.optional()}).strict().refine((value)=>!value.date_from||!value.date_to||value.date_from<=value.date_to);
+const maintenanceIssuePageQueryCommonShape = {
+  status: maintenanceIssueStatusSchema.optional(),
+  priority: maintenanceIssuePrioritySchema.optional(),
+  category: maintenanceIssueCategorySchema.optional(),
+  search: z.string().trim().min(1).max(120).optional(),
+  date_from: dateOnlySchema.optional(),
+  date_to: dateOnlySchema.optional(),
+  cursor_created_at: z.string().datetime({ offset: true }).optional(),
+  cursor_id: z.uuid().optional(),
+  page_size: z.coerce.number().int().min(1).max(100).optional().default(25),
+  include_counts: z.enum(["true", "false"]).optional().transform((value) => value === undefined ? true : value === "true"),
+};
+const hasValidDateRangeAndCursorPair = (value: {
+  date_from?: string;
+  date_to?: string;
+  cursor_created_at?: string;
+  cursor_id?: string;
+}) => (!value.date_from || !value.date_to || value.date_from <= value.date_to)
+  && ((value.cursor_created_at === undefined) === (value.cursor_id === undefined));
+const maintenanceIssuePageQuerySchema = z.object({
+  ...maintenanceIssuePageQueryCommonShape,
+  organization_id: z.uuid().optional(),
+  branch_id: z.uuid().optional(),
+}).strict().refine(hasValidDateRangeAndCursorPair);
+const supervisorMaintenanceIssuePageQuerySchema = z.object({
+  ...maintenanceIssuePageQueryCommonShape,
+}).strict().refine(hasValidDateRangeAndCursorPair);
+const managedMaintenanceIssuePageQuerySchema = z.object({
+  ...maintenanceIssuePageQueryCommonShape,
+  branch_id: z.uuid().optional(),
+}).strict().refine(hasValidDateRangeAndCursorPair);
 const managedMaintenancePurchaseQuerySchema=z.object({branch_id:z.uuid().optional(),issue_status:maintenanceIssueStatusSchema.optional(),payment_status:z.enum(["unpaid","reimbursed"]).optional(),vendor:z.string().trim().min(1).max(120).optional(),date_from:dateOnlySchema.optional(),date_to:dateOnlySchema.optional(),purchase_type:maintenancePurchaseTypeSchema.optional()}).strict().refine((value)=>!value.date_from||!value.date_to||value.date_from<=value.date_to);
 const pinBodySchema = z.object({
   pin: z.string().regex(/^[0-9]{6}$/),
@@ -3421,6 +3535,25 @@ export function createApp(
     const session = await maintenanceAdmin.validateAccessGrant(parsed);
     if (!session) throw new HttpError(401, "unauthorized", "Maintenance access is required.");
     return { actorUserId: null as string | null, accessUserId: session.access_user_id, organizationId: session.organization_id };
+  }
+
+  async function requireMaintenancePaginationReady() {
+    if (config.maintenancePaginationEnabled !== true) {
+      throw new HttpError(503, "service_unavailable", "Maintenance pagination is disabled.");
+    }
+    if (dependencies.operationalAdmin?.checkMaintenancePaginationReadiness) {
+      const readiness = await dependencies.operationalAdmin.checkMaintenancePaginationReadiness();
+      if (!readiness.ready) {
+        throw new HttpError(503, "service_unavailable", "Maintenance pagination is temporarily unavailable.");
+      }
+    }
+  }
+
+  function operationalMaintenanceAttachmentReadError(error: unknown) {
+    if (error instanceof OperationalAttachmentNotFoundError) return new HttpError(404, "not_found", "The attachment is unavailable.");
+    if (error instanceof OperationalInputError) return new HttpError(422, "unprocessable_entity", "The attachment lookup is invalid.");
+    if (error instanceof OperationalAccessError) return new HttpError(403, "forbidden", "Access is denied.");
+    return new HttpError(503, "service_unavailable", "The attachment is unavailable.");
   }
 
   async function loadAuthenticatedMaintenanceUser(request: Request) {
@@ -7984,11 +8117,43 @@ export function createApp(
     async (request, response, next) => {
       const routeStart = performance.now();
       try {
+        const contract=maintenanceContract(request);
+        if (contract === "phase2") {
+          await requireMaintenancePaginationReady();
+          const query = maintenanceIssuePageQuerySchema.safeParse(request.query);
+          if (!query.success) throw new HttpError(400, "bad_request", "The request is invalid.");
+          if (!dependencies.operationalAdmin?.listMaintenanceIssuesPage) {
+            throw new HttpError(503, "service_unavailable", "Maintenance pagination is temporarily unavailable.");
+          }
+          const actor = await loadMaintenanceIssueActor(request);
+          if (actor.organizationId && query.data.organization_id && actor.organizationId !== query.data.organization_id) {
+            throw new HttpError(403, "forbidden", "Access is denied.");
+          }
+          const operationalResult = await dependencies.operationalAdmin.listMaintenanceIssuesPage({
+            actorUserId: actor.actorUserId,
+            accessUserId: actor.accessUserId,
+            organizationId: actor.organizationId ?? query.data.organization_id ?? null,
+            branchId: query.data.branch_id ?? null,
+            status: query.data.status ?? null,
+            priority: query.data.priority ?? null,
+            category: query.data.category ?? null,
+            search: query.data.search ?? null,
+            dateFrom: query.data.date_from ?? null,
+            dateTo: query.data.date_to ?? null,
+            cursorCreatedAt: query.data.cursor_created_at ?? null,
+            cursorId: query.data.cursor_id ?? null,
+            pageSize: query.data.page_size,
+            includeCounts: query.data.include_counts,
+          });
+          const result = maintenanceIssuePageResponseSchema.parse(operationalResult);
+          response.setHeader("Cache-Control", "private, no-store");
+          response.status(200).json(result);
+          return;
+        }
         if (!emptyQuerySchema.safeParse(request.query).success) {
           throw new HttpError(400, "bad_request", "The request is invalid.");
         }
         if (!dependencies.operationalAdmin) throw new HttpError(503, "service_unavailable", "Maintenance issues are temporarily unavailable.");
-        const contract=maintenanceContract(request);
         const actorStart = performance.now();
         const actor = await loadMaintenanceIssueActor(request);
         const actorResolutionMs = Math.round((performance.now() - actorStart) * 100) / 100;
@@ -8034,6 +8199,68 @@ export function createApp(
       }
     },
   );
+  app.get(
+    "/api/v1/maintenance/issues/:issueId",
+    protectedRateLimit,
+    async (request, response, next) => {
+      try {
+        const issueId = z.uuid().safeParse(request.params.issueId);
+        const query = z.object({ organization_id: z.uuid().optional() }).strict().safeParse(request.query);
+        if (!issueId.success || !query.success) throw new HttpError(400, "bad_request", "The request is invalid.");
+        await requireMaintenancePaginationReady();
+        if (!dependencies.operationalAdmin?.getMaintenanceIssueDetail) {
+          throw new HttpError(503, "service_unavailable", "Maintenance issues are temporarily unavailable.");
+        }
+        const actor = await loadMaintenanceIssueActor(request);
+        if (actor.organizationId && query.data.organization_id && actor.organizationId !== query.data.organization_id) {
+          throw new HttpError(403, "forbidden", "Access is denied.");
+        }
+        const operationalResult = await dependencies.operationalAdmin.getMaintenanceIssueDetail({
+          actorUserId: actor.actorUserId,
+          accessUserId: actor.accessUserId,
+          organizationId: actor.organizationId ?? query.data.organization_id ?? null,
+          issueId: issueId.data,
+        });
+        const result = maintenanceIssueDetailResponseSchema.parse(operationalResult);
+        response.setHeader("Cache-Control", "private, no-store");
+        response.status(200).json(result);
+      } catch (error) {
+        next(error instanceof HttpError ? error : operationalMaintenanceIssueError(error));
+      }
+    },
+  );
+  app.get(
+    "/api/v1/maintenance/issues/:issueId/photos/:attachmentId/read-url",
+    protectedRateLimit,
+    async (request, response, next) => {
+      try {
+        const issueId = z.uuid().safeParse(request.params.issueId);
+        const attachmentId = z.uuid().safeParse(request.params.attachmentId);
+        const query = z.object({ organization_id: z.uuid().optional() }).strict().safeParse(request.query);
+        if (!issueId.success || !attachmentId.success || !query.success) throw new HttpError(400, "bad_request", "The request is invalid.");
+        await requireMaintenancePaginationReady();
+        if (!dependencies.operationalAdmin?.createMaintenanceIssueAttachmentReadUrl) {
+          throw new HttpError(503, "service_unavailable", "The attachment is unavailable.");
+        }
+        const actor = await loadMaintenanceIssueActor(request);
+        if (actor.organizationId && query.data.organization_id && actor.organizationId !== query.data.organization_id) {
+          throw new HttpError(403, "forbidden", "Access is denied.");
+        }
+        const result = receiptReadUrlResponseSchema.parse(await dependencies.operationalAdmin.createMaintenanceIssueAttachmentReadUrl({
+          actorUserId: actor.actorUserId,
+          accessUserId: actor.accessUserId,
+          organizationId: actor.organizationId ?? query.data.organization_id ?? null,
+          issueId: issueId.data,
+          attachmentId: attachmentId.data,
+        }));
+        response.setHeader("Cache-Control", "private, no-store");
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        response.status(200).json(result);
+      } catch (error) {
+        next(error instanceof HttpError ? error : operationalMaintenanceAttachmentReadError(error));
+      }
+    },
+  );
   app.patch(
     "/api/v1/maintenance/issues/:issueId",
     protectedRateLimit,
@@ -8067,7 +8294,7 @@ export function createApp(
         if (!issueId.success || !updateRequest || !emptyQuerySchema.safeParse(request.query).success) {
           throw new HttpError(400, "bad_request", "The request is invalid.");
         }
-        const responseContract=maintenanceContract(request);
+        const responseContract=maintenanceMutationContract(request);
         if(responseContract!==updateRequest.contract)throw new HttpError(400,"bad_request","The Maintenance request contract is inconsistent.");
         if (updateRequest.data.status === "resolved" && repairPhotos.length === 0) {
           throw new HttpError(422, "unprocessable_entity", "Photo required to resolve this issue.");
@@ -9284,8 +9511,37 @@ export function createApp(
     async (request, response, next) => {
       try {
         const branchId = branchIdSchema.safeParse(request.params.branchId);
-        if (!branchId.success || !emptyQuerySchema.safeParse(request.query).success) throw new HttpError(400, "bad_request", "The request is invalid.");
+        if (!branchId.success) throw new HttpError(400, "bad_request", "The request is invalid.");
         const contract=maintenanceContract(request);
+        if (contract === "phase2") {
+          await requireMaintenancePaginationReady();
+          const query = supervisorMaintenanceIssuePageQuerySchema.safeParse(request.query);
+          if (!query.success) throw new HttpError(400, "bad_request", "The request is invalid.");
+          const auth = requireAuthContext(request);
+          const context = await loadActiveUser(request);
+          if (context.must_change_password || context.managed_organizations.length > 0 || !dependencies.operationalAdmin?.listSupervisorMaintenanceIssuesPage) {
+            throw new HttpError(403, "forbidden", "Access is denied.");
+          }
+          const operationalResult = await dependencies.operationalAdmin.listSupervisorMaintenanceIssuesPage({
+            actorUserId: auth.userId,
+            branchId: branchId.data,
+            status: query.data.status ?? null,
+            priority: query.data.priority ?? null,
+            category: query.data.category ?? null,
+            search: query.data.search ?? null,
+            dateFrom: query.data.date_from ?? null,
+            dateTo: query.data.date_to ?? null,
+            cursorCreatedAt: query.data.cursor_created_at ?? null,
+            cursorId: query.data.cursor_id ?? null,
+            pageSize: query.data.page_size,
+            includeCounts: query.data.include_counts,
+          });
+          const result = maintenanceIssuePageResponseSchema.parse(operationalResult);
+          response.setHeader("Cache-Control", "private, no-store");
+          response.status(200).json(result);
+          return;
+        }
+        if (!emptyQuerySchema.safeParse(request.query).success) throw new HttpError(400, "bad_request", "The request is invalid.");
         const auth = requireAuthContext(request);
         const context = await loadActiveUser(request);
         if (context.must_change_password || context.managed_organizations.length > 0 || !dependencies.operationalAdmin) throw new HttpError(403, "forbidden", "Access is denied.");
@@ -9297,6 +9553,62 @@ export function createApp(
         response.status(200).json(result);
       } catch (error) {
         next(error instanceof HttpError ? error : operationalMaintenanceIssueError(error));
+      }
+    });
+
+  app.get("/api/v1/supervisor/branches/:branchId/maintenance-issues/:issueId", protectedRateLimit, authenticate,
+    async (request, response, next) => {
+      try {
+        const branchId = branchIdSchema.safeParse(request.params.branchId);
+        const issueId = z.uuid().safeParse(request.params.issueId);
+        if (!branchId.success || !issueId.success || !emptyQuerySchema.safeParse(request.query).success) {
+          throw new HttpError(400, "bad_request", "The request is invalid.");
+        }
+        await requireMaintenancePaginationReady();
+        const auth = requireAuthContext(request);
+        const context = await loadActiveUser(request);
+        if (context.must_change_password || context.managed_organizations.length > 0 || !dependencies.operationalAdmin?.getSupervisorMaintenanceIssueDetail) {
+          throw new HttpError(403, "forbidden", "Access is denied.");
+        }
+        const operationalResult = await dependencies.operationalAdmin.getSupervisorMaintenanceIssueDetail({
+          actorUserId: auth.userId,
+          branchId: branchId.data,
+          issueId: issueId.data,
+        });
+        const result = maintenanceIssueDetailResponseSchema.parse(operationalResult);
+        response.setHeader("Cache-Control", "private, no-store");
+        response.status(200).json(result);
+      } catch (error) {
+        next(error instanceof HttpError ? error : operationalMaintenanceIssueError(error));
+      }
+    });
+
+  app.get("/api/v1/supervisor/branches/:branchId/maintenance-issues/:issueId/photos/:attachmentId/read-url", protectedRateLimit, authenticate,
+    async (request, response, next) => {
+      try {
+        const branchId = branchIdSchema.safeParse(request.params.branchId);
+        const issueId = z.uuid().safeParse(request.params.issueId);
+        const attachmentId = z.uuid().safeParse(request.params.attachmentId);
+        if (!branchId.success || !issueId.success || !attachmentId.success || !emptyQuerySchema.safeParse(request.query).success) {
+          throw new HttpError(400, "bad_request", "The request is invalid.");
+        }
+        await requireMaintenancePaginationReady();
+        const auth = requireAuthContext(request);
+        const context = await loadActiveUser(request);
+        if (context.must_change_password || context.managed_organizations.length > 0 || !dependencies.operationalAdmin?.createSupervisorMaintenanceIssueAttachmentReadUrl) {
+          throw new HttpError(403, "forbidden", "Access is denied.");
+        }
+        const result = receiptReadUrlResponseSchema.parse(await dependencies.operationalAdmin.createSupervisorMaintenanceIssueAttachmentReadUrl({
+          actorUserId: auth.userId,
+          branchId: branchId.data,
+          issueId: issueId.data,
+          attachmentId: attachmentId.data,
+        }));
+        response.setHeader("Cache-Control", "private, no-store");
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        response.status(200).json(result);
+      } catch (error) {
+        next(error instanceof HttpError ? error : operationalMaintenanceAttachmentReadError(error));
       }
     });
 
@@ -9332,7 +9644,7 @@ export function createApp(
         const idempotencyKey = idempotencyHeader ? idempotencySchema.safeParse(idempotencyHeader) : null;
         if (idempotencyKey && !idempotencyKey.success) throw new HttpError(400, "bad_request", "The request is invalid.");
         const parsedIdempotencyKey = idempotencyKey?.success ? idempotencyKey.data : null;
-        const contract=maintenanceContract(request);
+        const contract=maintenanceMutationContract(request);
         const auth = requireAuthContext(request);
         const context = await loadActiveUser(request);
         if (context.must_change_password || context.managed_organizations.length > 0 || !dependencies.operationalAdmin) throw new HttpError(403, "forbidden", "Access is denied.");
@@ -10097,15 +10409,69 @@ export function createApp(
   app.get("/api/v1/management/organizations/:organizationId/maintenance-issues", protectedRateLimit, authenticate,
     async(request,response,next)=>{
       try{
-        const organizationId=organizationIdSchema.safeParse(request.params.organizationId),query=managedMaintenanceIssueQuerySchema.safeParse(request.query);
-        if(!organizationId.success||!query.success)throw new HttpError(400,"bad_request","The request is invalid.");
+        const organizationId=organizationIdSchema.safeParse(request.params.organizationId);
+        if(!organizationId.success)throw new HttpError(400,"bad_request","The request is invalid.");
         const contract=maintenanceContract(request);
+        if(contract==="phase2"){
+          await requireMaintenancePaginationReady();
+          const query=managedMaintenanceIssuePageQuerySchema.safeParse(request.query);
+          if(!query.success)throw new HttpError(400,"bad_request","The request is invalid.");
+          const auth=requireAuthContext(request),context=await loadActiveUser(request);
+          if(context.must_change_password||!context.managed_organizations.some(item=>item.id===organizationId.data)||!dependencies.operationalAdmin?.listManagedMaintenanceIssuesPage)throw new HttpError(403,"forbidden","Access is denied.");
+          const operationalResult=await dependencies.operationalAdmin.listManagedMaintenanceIssuesPage({
+            actorUserId:auth.userId,
+            organizationId:organizationId.data,
+            branchId:query.data.branch_id??null,
+            status:query.data.status??null,
+            priority:query.data.priority??null,
+            category:query.data.category??null,
+            search:query.data.search??null,
+            dateFrom:query.data.date_from??null,
+            dateTo:query.data.date_to??null,
+            cursorCreatedAt:query.data.cursor_created_at??null,
+            cursorId:query.data.cursor_id??null,
+            pageSize:query.data.page_size,
+            includeCounts:query.data.include_counts,
+          });
+          const result=managedMaintenanceIssuePageResponseSchema.parse(operationalResult);
+          response.setHeader("Cache-Control","private, no-store");response.status(200).json(result);
+          return;
+        }
+        const query=managedMaintenanceIssueQuerySchema.safeParse(request.query);
+        if(!query.success)throw new HttpError(400,"bad_request","The request is invalid.");
         const auth=requireAuthContext(request),context=await loadActiveUser(request);
         if(context.must_change_password||!context.managed_organizations.some(item=>item.id===organizationId.data)||!dependencies.operationalAdmin?.listManagedMaintenanceIssues)throw new HttpError(403,"forbidden","Access is denied.");
         const operationalResult=await dependencies.operationalAdmin.listManagedMaintenanceIssues({actorUserId:auth.userId,organizationId:organizationId.data,branchId:query.data.branch_id,status:query.data.status,priority:query.data.priority,category:query.data.category,dateFrom:query.data.date_from,dateTo:query.data.date_to,contract});
         const result=contract==="phase1"?managedMaintenanceIssueListResponseSchema.parse(operationalResult):managedMaintenanceIssueLegacyListResponseSchema.parse(operationalResult);
         response.setHeader("Cache-Control","private, no-store");response.status(200).json(result);
-      }catch(error){next(error instanceof HttpError?error:error instanceof OperationalAccessError?new HttpError(403,"forbidden","Access is denied."):new HttpError(503,"service_unavailable","Maintenance Issues are temporarily unavailable."));}
+      }catch(error){next(error instanceof HttpError?error:operationalMaintenanceIssueError(error));}
+    });
+
+  app.get("/api/v1/management/organizations/:organizationId/maintenance-issues/:issueId", protectedRateLimit, authenticate,
+    async(request,response,next)=>{
+      try{
+        const organizationId=organizationIdSchema.safeParse(request.params.organizationId),issueId=z.uuid().safeParse(request.params.issueId);
+        if(!organizationId.success||!issueId.success||!emptyQuerySchema.safeParse(request.query).success)throw new HttpError(400,"bad_request","The request is invalid.");
+        await requireMaintenancePaginationReady();
+        const auth=requireAuthContext(request),context=await loadActiveUser(request);
+        if(context.must_change_password||!context.managed_organizations.some(item=>item.id===organizationId.data)||!dependencies.operationalAdmin?.getManagedMaintenanceIssueDetail)throw new HttpError(403,"forbidden","Access is denied.");
+        const operationalResult=await dependencies.operationalAdmin.getManagedMaintenanceIssueDetail({actorUserId:auth.userId,organizationId:organizationId.data,issueId:issueId.data});
+        const result=managedMaintenanceIssueDetailResponseSchema.parse(operationalResult);
+        response.setHeader("Cache-Control","private, no-store");response.status(200).json(result);
+      }catch(error){next(error instanceof HttpError?error:operationalMaintenanceIssueError(error));}
+    });
+
+  app.get("/api/v1/management/organizations/:organizationId/maintenance-issues/:issueId/photos/:attachmentId/read-url", protectedRateLimit, authenticate,
+    async(request,response,next)=>{
+      try{
+        const organizationId=organizationIdSchema.safeParse(request.params.organizationId),issueId=z.uuid().safeParse(request.params.issueId),attachmentId=z.uuid().safeParse(request.params.attachmentId);
+        if(!organizationId.success||!issueId.success||!attachmentId.success||!emptyQuerySchema.safeParse(request.query).success)throw new HttpError(400,"bad_request","The request is invalid.");
+        await requireMaintenancePaginationReady();
+        const auth=requireAuthContext(request),context=await loadActiveUser(request);
+        if(context.must_change_password||!context.managed_organizations.some(item=>item.id===organizationId.data)||!dependencies.operationalAdmin?.createManagedMaintenanceIssueAttachmentReadUrl)throw new HttpError(403,"forbidden","Access is denied.");
+        const result=receiptReadUrlResponseSchema.parse(await dependencies.operationalAdmin.createManagedMaintenanceIssueAttachmentReadUrl({actorUserId:auth.userId,organizationId:organizationId.data,issueId:issueId.data,attachmentId:attachmentId.data}));
+        response.setHeader("Cache-Control","private, no-store");response.setHeader("X-Content-Type-Options","nosniff");response.status(200).json(result);
+      }catch(error){next(error instanceof HttpError?error:operationalMaintenanceAttachmentReadError(error));}
     });
 
   app.post("/api/v1/management/organizations/:organizationId/maintenance-issues", protectedRateLimit, authenticate, maintenanceIssuePhotoRawBody,
@@ -10140,7 +10506,7 @@ export function createApp(
         const idempotencyKey=idempotencyHeader?idempotencySchema.safeParse(idempotencyHeader):null;
         if(idempotencyKey&&!idempotencyKey.success)throw new HttpError(400,"bad_request","The request is invalid.");
         const parsedIdempotencyKey=idempotencyKey?.success?idempotencyKey.data:null;
-        const contract=maintenanceContract(request);
+        const contract=maintenanceMutationContract(request);
         const auth=requireAuthContext(request),context=await loadActiveUser(request);
         if(context.must_change_password||!context.managed_organizations.some(item=>item.id===organizationId.data)||!dependencies.operationalAdmin?.createManagerOfficeMaintenanceIssue)throw new HttpError(403,"forbidden","Access is denied.");
         const serviceResult=await dependencies.operationalAdmin.createManagerOfficeMaintenanceIssue({actorUserId:auth.userId,organizationId:organizationId.data,idempotencyKey:parsedIdempotencyKey,payload:body.data,photos,contract});

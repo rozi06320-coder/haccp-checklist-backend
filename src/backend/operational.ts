@@ -522,6 +522,68 @@ const managedMaintenanceIssueLegacyRpcRow = maintenanceIssueLegacyRpcRow.omit({ 
 const managedMaintenanceIssueRow = maintenanceIssueRow.extend({
   assigned_to: uuid.nullable().optional(),
 }).strict();
+const maintenanceIssueLocationScope = z.enum(["branch", "office"]);
+const maintenanceIssueSummaryRpcRow = z.object({
+  id: uuid,
+  branch_id: uuid.nullable(),
+  branch_name: z.string(),
+  location_scope: maintenanceIssueLocationScope,
+  title: z.string(),
+  category: maintenanceIssueCategory,
+  priority: maintenanceIssuePriority,
+  status: maintenanceIssueStatus,
+  description: optionalStaffText,
+  location: optionalStaffText,
+  reported_by: uuid,
+  reporter_name: optionalStaffText,
+  assigned_to: uuid.nullable(),
+  responsible_person_name: optionalStaffText.optional().default(null),
+  revision: z.number().int().nonnegative(),
+  planned_repair_date: optionalStaffDate,
+  created_at: z.string(),
+  updated_at: z.string(),
+  before_photo_count: z.number().int().nonnegative(),
+  after_photo_count: z.number().int().nonnegative(),
+  update_count: z.number().int().nonnegative(),
+  latest_update_at: z.string().nullable(),
+  latest_update_status: maintenanceIssueStatus.nullable(),
+}).strict();
+const managedMaintenanceIssueSummaryRpcRow = maintenanceIssueSummaryRpcRow.omit({ assigned_to: true }).strict();
+const maintenanceIssueStatusCountsRpcSchema = z.object({
+  new: z.number().int().nonnegative(),
+  in_progress: z.number().int().nonnegative(),
+  waiting_parts: z.number().int().nonnegative(),
+  resolved: z.number().int().nonnegative(),
+  closed: z.number().int().nonnegative(),
+  open: z.number().int().nonnegative(),
+  completed: z.number().int().nonnegative(),
+  all: z.number().int().nonnegative(),
+}).strict();
+const maintenanceIssuePageCursorRpcSchema = z.object({
+  created_at: z.string().min(1),
+  id: uuid,
+}).strict();
+const maintenanceIssuePageRpcSchema = z.object({
+  maintenance_issues: z.array(maintenanceIssueSummaryRpcRow).max(100),
+  page_size: z.number().int().min(1).max(100),
+  has_more: z.boolean(),
+  next_cursor: maintenanceIssuePageCursorRpcSchema.nullable(),
+  total_count: z.number().int().nonnegative().nullable(),
+  status_counts: maintenanceIssueStatusCountsRpcSchema.nullable(),
+}).strict();
+const managedMaintenanceIssuePageRpcSchema = maintenanceIssuePageRpcSchema.extend({
+  maintenance_issues: z.array(managedMaintenanceIssueSummaryRpcRow).max(100),
+}).strict();
+const maintenanceIssueAttachmentReadRpcRow = z.object({
+  id: uuid,
+  maintenance_issue_id: uuid,
+  attachment_type: z.enum(["issue", "repair"]),
+  storage_bucket: z.string().min(1),
+  storage_path: z.string().min(1),
+  original_filename: optionalStaffText,
+  mime_type: optionalStaffText,
+  size_bytes: z.union([z.number(), z.string()]).nullable(),
+}).strict();
 
 const PURCHASE_INVOICE_BUCKET = "branch-purchase-invoices";
 const PURCHASE_INVOICE_SIGNED_URL_SECONDS = 5 * 60;
@@ -1058,6 +1120,91 @@ export type OperationalAdmin = {
   listManagedPurchaseLogs?(input: { actorUserId: string; organizationId: string; branchId?: string; category?: z.infer<typeof purchaseLogCategory>; paymentStatus?: z.infer<typeof purchaseLogPaymentStatus>; dateFrom?: string; dateTo?: string }): Promise<unknown>;
   listManagedSupplierReceivings?(input: { actorUserId: string; organizationId: string; branchId?: string; category?: z.infer<typeof supplierReceivingCategory>; supplierId?: string; dateFrom?: string; dateTo?: string }): Promise<unknown>;
   listManagedMaintenanceIssues?(input: { actorUserId: string; organizationId: string; branchId?: string; status?: z.infer<typeof maintenanceIssueStatus>; priority?: z.infer<typeof maintenanceIssuePriority>; category?: z.infer<typeof maintenanceIssueCategory>; dateFrom?: string; dateTo?: string; contract?: "legacy" | "phase1" }): Promise<unknown>;
+  checkMaintenancePaginationReadiness?(): Promise<{
+    ready: boolean;
+    reason?: "missing_rpc" | "database_unavailable";
+    missingRpcs?: string[];
+  }>;
+  listMaintenanceIssuesPage?(input: {
+    actorUserId?: string | null;
+    accessUserId?: string | null;
+    organizationId?: string | null;
+    branchId?: string | null;
+    status?: z.infer<typeof maintenanceIssueStatus> | null;
+    priority?: z.infer<typeof maintenanceIssuePriority> | null;
+    category?: z.infer<typeof maintenanceIssueCategory> | null;
+    search?: string | null;
+    dateFrom?: string | null;
+    dateTo?: string | null;
+    cursorCreatedAt?: string | null;
+    cursorId?: string | null;
+    pageSize?: number;
+    includeCounts?: boolean;
+  }): Promise<unknown>;
+  listSupervisorMaintenanceIssuesPage?(input: {
+    actorUserId: string;
+    branchId: string;
+    status?: z.infer<typeof maintenanceIssueStatus> | null;
+    priority?: z.infer<typeof maintenanceIssuePriority> | null;
+    category?: z.infer<typeof maintenanceIssueCategory> | null;
+    search?: string | null;
+    dateFrom?: string | null;
+    dateTo?: string | null;
+    cursorCreatedAt?: string | null;
+    cursorId?: string | null;
+    pageSize?: number;
+    includeCounts?: boolean;
+  }): Promise<unknown>;
+  listManagedMaintenanceIssuesPage?(input: {
+    actorUserId: string;
+    organizationId: string;
+    branchId?: string | null;
+    status?: z.infer<typeof maintenanceIssueStatus> | null;
+    priority?: z.infer<typeof maintenanceIssuePriority> | null;
+    category?: z.infer<typeof maintenanceIssueCategory> | null;
+    search?: string | null;
+    dateFrom?: string | null;
+    dateTo?: string | null;
+    cursorCreatedAt?: string | null;
+    cursorId?: string | null;
+    pageSize?: number;
+    includeCounts?: boolean;
+  }): Promise<unknown>;
+  getMaintenanceIssueDetail?(input: {
+    actorUserId?: string | null;
+    accessUserId?: string | null;
+    organizationId?: string | null;
+    issueId: string;
+  }): Promise<unknown>;
+  getSupervisorMaintenanceIssueDetail?(input: {
+    actorUserId: string;
+    branchId: string;
+    issueId: string;
+  }): Promise<unknown>;
+  getManagedMaintenanceIssueDetail?(input: {
+    actorUserId: string;
+    organizationId: string;
+    issueId: string;
+  }): Promise<unknown>;
+  createMaintenanceIssueAttachmentReadUrl?(input: {
+    actorUserId?: string | null;
+    accessUserId?: string | null;
+    organizationId?: string | null;
+    issueId: string;
+    attachmentId: string;
+  }): Promise<unknown>;
+  createSupervisorMaintenanceIssueAttachmentReadUrl?(input: {
+    actorUserId: string;
+    branchId: string;
+    issueId: string;
+    attachmentId: string;
+  }): Promise<unknown>;
+  createManagedMaintenanceIssueAttachmentReadUrl?(input: {
+    actorUserId: string;
+    organizationId: string;
+    issueId: string;
+    attachmentId: string;
+  }): Promise<unknown>;
   listManagedTeams(actorUserId: string, organizationId: string): Promise<unknown>;
   listEligibleSupervisors(actorUserId: string, organizationId: string, branchId: string): Promise<unknown>;
 };
@@ -1068,8 +1215,12 @@ const nonPersistentAuth = {
   persistSession: false,
 } as const;
 
-export function createOperationalAdmin(url: string, secretKey: string): OperationalAdmin {
-  const client = createClient(url, secretKey, { auth: nonPersistentAuth });
+export function createOperationalAdmin(
+  url: string,
+  secretKey: string,
+  clientOverride?: ReturnType<typeof createClient<any>>,
+): OperationalAdmin {
+  const client = clientOverride ?? createClient(url, secretKey, { auth: nonPersistentAuth });
   const purchaseInvoiceStorage = client.storage.from(PURCHASE_INVOICE_BUCKET);
   const supplierReceivingPhotoStorage = client.storage.from(SUPPLIER_RECEIVING_PHOTO_BUCKET);
   const maintenanceReceiptStorage = client.storage.from("maintenance-purchase-receipts");
@@ -1173,7 +1324,7 @@ export function createOperationalAdmin(url: string, secretKey: string): Operatio
     }
     if (error.code === "22023") throw new OperationalInputError();
     if (error.code === "42501") throw new OperationalAccessError();
-    if (error.code === "PGRST202" || /could not find the function|schema cache/i.test(error.message ?? "")) {
+    if (error.code === "PGRST202" || error.code === "42883" || /could not find the function|schema cache/i.test(error.message ?? "")) {
       throw new RpcSignatureMissingError();
     }
     throw new AdminOperationError();
@@ -1951,6 +2102,207 @@ export function createOperationalAdmin(url: string, secretKey: string): Operatio
       }),
     }));
   }
+  const ZERO_UUID = "00000000-0000-0000-0000-000000000000";
+  const MAINTENANCE_PAGINATION_READINESS_TTL_MS = 60_000;
+  const MAINTENANCE_PAGINATION_FAILURE_COOLDOWN_MS = 5_000;
+  type MaintenancePaginationReadinessResult = {
+    ready: boolean;
+    reason?: "missing_rpc" | "database_unavailable";
+    missingRpcs?: string[];
+  };
+  let maintenancePaginationReadyUntil = 0;
+  let maintenancePaginationFailureUntil = 0;
+  let maintenancePaginationFailureResult: MaintenancePaginationReadinessResult | null = null;
+  let inFlightMaintenancePaginationReadiness: Promise<MaintenancePaginationReadinessResult> | null = null;
+
+  const maintenanceIssueDetailAttachmentRpcRow = z.object({
+    id: uuid,
+    maintenance_issue_id: uuid,
+    attachment_type: z.enum(["issue", "repair"]),
+    storage_path: z.string().min(1),
+    original_filename: optionalStaffText,
+    mime_type: optionalStaffText,
+    size_bytes: z.union([z.number(), z.string()]).nullable(),
+    attachment_position: z.number().int().min(1).max(MAX_MAINTENANCE_ISSUE_PHOTOS).optional().default(1),
+    created_at: z.string(),
+  }).strict();
+
+  const maintenanceIssueDetailRpcRow = maintenanceIssueRow.extend({
+    location_scope: maintenanceIssueLocationScope,
+    attachments: z.array(maintenanceIssueDetailAttachmentRpcRow).max(MAX_MAINTENANCE_ISSUE_PHOTOS * 2).default([]),
+  }).strict();
+
+  const managedMaintenanceIssueDetailRpcRow = managedMaintenanceIssueRow.extend({
+    location_scope: maintenanceIssueLocationScope,
+    attachments: z.array(maintenanceIssueDetailAttachmentRpcRow).max(MAX_MAINTENANCE_ISSUE_PHOTOS * 2).default([]),
+  }).strict();
+
+  function buildMaintenancePageFilterParams(input: {
+    status?: z.infer<typeof maintenanceIssueStatus> | null;
+    priority?: z.infer<typeof maintenanceIssuePriority> | null;
+    category?: z.infer<typeof maintenanceIssueCategory> | null;
+    search?: string | null;
+    dateFrom?: string | null;
+    dateTo?: string | null;
+    cursorCreatedAt?: string | null;
+    cursorId?: string | null;
+    pageSize?: number;
+    includeCounts?: boolean;
+  }) {
+    return {
+      status_filter: input.status ?? null,
+      priority_filter: input.priority ?? null,
+      category_filter: input.category ?? null,
+      search_filter: input.search ?? null,
+      date_from_filter: input.dateFrom ?? null,
+      date_to_filter: input.dateTo ?? null,
+      cursor_created_at: input.cursorCreatedAt ?? null,
+      cursor_id: input.cursorId ?? null,
+      requested_page_size: input.pageSize ?? 25,
+      include_counts: input.includeCounts ?? true,
+    };
+  }
+
+  async function normalizeMaintenanceIssueDetail(
+    rawDetail: unknown,
+    options: { omitAssignedTo?: boolean } = {},
+  ) {
+    const parsed = options.omitAssignedTo
+      ? managedMaintenanceIssueDetailRpcRow.parse(rawDetail)
+      : maintenanceIssueDetailRpcRow.parse(rawDetail);
+    const { organization_id, attachments, assigned_to, ...rest } = parsed;
+    void organization_id;
+
+    const signedByPath = await signStoragePathsBatch(
+      maintenanceIssuePhotoStorage,
+      attachments.map((attachment) => attachment.storage_path),
+      MAINTENANCE_ISSUE_PHOTO_SIGNED_URL_SECONDS,
+    );
+
+    const beforePhotos: Array<{
+      id: string;
+      url: string | null;
+      mime_type: string | null;
+      size_bytes: number | null;
+      original_filename: string | null;
+      attachment_position: number;
+      created_at: string;
+    }> = [];
+    const afterPhotos: typeof beforePhotos = [];
+
+    for (const attachment of attachments) {
+      const item = {
+        id: attachment.id,
+        url: signedByPath.get(attachment.storage_path) ?? null,
+        mime_type: attachment.mime_type,
+        size_bytes: attachment.size_bytes === null ? null : Number(attachment.size_bytes),
+        original_filename: attachment.original_filename,
+        attachment_position: attachment.attachment_position,
+        created_at: attachment.created_at,
+      };
+      if (attachment.attachment_type === "issue") beforePhotos.push(item);
+      else afterPhotos.push(item);
+    }
+
+    const toLegacyPhoto = (photo: (typeof beforePhotos)[number] | undefined) => photo ? {
+      url: photo.url,
+      mime_type: photo.mime_type,
+      size_bytes: photo.size_bytes,
+      original_filename: photo.original_filename,
+    } : null;
+
+    const base = options.omitAssignedTo ? rest : { ...rest, assigned_to: assigned_to ?? null };
+    return {
+      maintenance_issue: {
+        ...base,
+        updates: parsed.updates ?? [],
+        before_photo: toLegacyPhoto(beforePhotos[0]),
+        after_photo: toLegacyPhoto(afterPhotos[0]),
+        before_photos: beforePhotos,
+        after_photos: afterPhotos,
+      },
+    };
+  }
+
+  async function signSingleMaintenanceIssueAttachment(rawRows: unknown[], expectedIssueId: string) {
+    const metadata = z.array(maintenanceIssueAttachmentReadRpcRow).max(1).parse(rawRows)[0];
+    if (!metadata) throw new OperationalAttachmentNotFoundError();
+    if (metadata.maintenance_issue_id !== expectedIssueId || metadata.storage_bucket !== MAINTENANCE_ISSUE_PHOTO_BUCKET) {
+      throw new AdminOperationError();
+    }
+    const signedUrl = await signMaintenanceIssuePhoto(metadata.storage_path);
+    if (!signedUrl) throw new AdminOperationError();
+    return {
+      signed_url: signedUrl,
+      expires_in: MAINTENANCE_ISSUE_PHOTO_SIGNED_URL_SECONDS,
+      original_name: metadata.original_filename,
+    };
+  }
+
+  async function checkMaintenancePaginationReadiness(): Promise<MaintenancePaginationReadinessResult> {
+    const now = Date.now();
+    if (now < maintenancePaginationReadyUntil) {
+      return { ready: true };
+    }
+    if (now < maintenancePaginationFailureUntil && maintenancePaginationFailureResult) {
+      return maintenancePaginationFailureResult;
+    }
+    if (inFlightMaintenancePaginationReadiness) {
+      return inFlightMaintenancePaginationReadiness;
+    }
+    const probes: Array<{ name: string; params: Record<string, unknown> }> = [
+      { name: "list_maintenance_issues_page", params: { actor_user_id: ZERO_UUID, access_user_id: null, requested_page_size: 0 } },
+      { name: "list_supervisor_maintenance_issues_page", params: { actor_user_id: ZERO_UUID, target_branch_id: ZERO_UUID, requested_page_size: 0 } },
+      { name: "list_managed_maintenance_issues_page", params: { actor_user_id: ZERO_UUID, target_organization_id: ZERO_UUID, requested_page_size: 0 } },
+      { name: "get_maintenance_issue_detail", params: { actor_user_id: ZERO_UUID, access_user_id: null, target_issue_id: null } },
+      { name: "get_supervisor_maintenance_issue_detail", params: { actor_user_id: ZERO_UUID, target_branch_id: ZERO_UUID, target_issue_id: null } },
+      { name: "get_managed_maintenance_issue_detail", params: { actor_user_id: ZERO_UUID, target_organization_id: ZERO_UUID, target_issue_id: null } },
+      { name: "get_maintenance_issue_attachment_for_read", params: { actor_user_id: ZERO_UUID, access_user_id: null, target_issue_id: null, target_attachment_id: null } },
+      { name: "get_supervisor_maintenance_issue_attachment_for_read", params: { actor_user_id: ZERO_UUID, target_branch_id: ZERO_UUID, target_issue_id: null, target_attachment_id: null } },
+      { name: "get_managed_maintenance_issue_attachment_for_read", params: { actor_user_id: ZERO_UUID, target_organization_id: ZERO_UUID, target_issue_id: null, target_attachment_id: null } },
+    ];
+    inFlightMaintenancePaginationReadiness = (async (): Promise<MaintenancePaginationReadinessResult> => {
+      const missingRpcs: string[] = [];
+      let databaseUnavailable = false;
+      await Promise.all(probes.map(async (probe) => {
+        try {
+          const result = await client.rpc(probe.name, probe.params);
+          if (result.error?.code === "22023") return;
+          if (
+            result.error?.code === "PGRST202"
+            || result.error?.code === "42883"
+            || /could not find the function|schema cache/i.test(result.error?.message ?? "")
+          ) {
+            missingRpcs.push(probe.name);
+            return;
+          }
+          databaseUnavailable = true;
+        } catch {
+          databaseUnavailable = true;
+        }
+      }));
+      if (missingRpcs.length > 0) {
+        const failure: MaintenancePaginationReadinessResult = { ready: false, reason: "missing_rpc", missingRpcs };
+        maintenancePaginationFailureResult = failure;
+        maintenancePaginationFailureUntil = Date.now() + MAINTENANCE_PAGINATION_FAILURE_COOLDOWN_MS;
+        return failure;
+      }
+      if (databaseUnavailable) {
+        const failure: MaintenancePaginationReadinessResult = { ready: false, reason: "database_unavailable" };
+        maintenancePaginationFailureResult = failure;
+        maintenancePaginationFailureUntil = Date.now() + MAINTENANCE_PAGINATION_FAILURE_COOLDOWN_MS;
+        return failure;
+      }
+      maintenancePaginationFailureResult = null;
+      maintenancePaginationFailureUntil = 0;
+      maintenancePaginationReadyUntil = Date.now() + MAINTENANCE_PAGINATION_READINESS_TTL_MS;
+      return { ready: true };
+    })().finally(() => {
+      inFlightMaintenancePaginationReadiness = null;
+    });
+    return inFlightMaintenancePaginationReadiness;
+  }
+
   return {
     resolveDailyAuditGrantBranchScope,
     resolveDailyAuditManualAccessUser,
@@ -3521,6 +3873,96 @@ export function createOperationalAdmin(url: string, secretKey: string): Operatio
       return { maintenance_issues: phase1
         ? await normalizeManagedMaintenanceIssueRows(rawRows,input.actorUserId)
         : await normalizeManagedLegacyMaintenanceIssueRows(rawRows,input.actorUserId) };
+    },
+    checkMaintenancePaginationReadiness,
+    async listMaintenanceIssuesPage(input) {
+      if ((input.actorUserId == null) === (input.accessUserId == null)) {
+        throw new OperationalAccessError();
+      }
+      const rawPage = await rpcObject("list_maintenance_issues_page", {
+        actor_user_id: input.actorUserId ?? null,
+        access_user_id: input.accessUserId ?? null,
+        target_organization_id: input.organizationId ?? null,
+        branch_filter: input.branchId ?? null,
+        ...buildMaintenancePageFilterParams(input),
+      });
+      return maintenanceIssuePageRpcSchema.parse(rawPage);
+    },
+    async listSupervisorMaintenanceIssuesPage(input) {
+      const rawPage = await rpcObject("list_supervisor_maintenance_issues_page", {
+        actor_user_id: input.actorUserId,
+        target_branch_id: input.branchId,
+        ...buildMaintenancePageFilterParams(input),
+      });
+      return maintenanceIssuePageRpcSchema.parse(rawPage);
+    },
+    async listManagedMaintenanceIssuesPage(input) {
+      const rawPage = await rpcObject("list_managed_maintenance_issues_page", {
+        actor_user_id: input.actorUserId,
+        target_organization_id: input.organizationId,
+        branch_filter: input.branchId ?? null,
+        ...buildMaintenancePageFilterParams(input),
+      });
+      return managedMaintenanceIssuePageRpcSchema.parse(rawPage);
+    },
+    async getMaintenanceIssueDetail(input) {
+      if ((input.actorUserId == null) === (input.accessUserId == null)) {
+        throw new OperationalAccessError();
+      }
+      const rawDetail = await rpcObject("get_maintenance_issue_detail", {
+        actor_user_id: input.actorUserId ?? null,
+        access_user_id: input.accessUserId ?? null,
+        target_issue_id: input.issueId,
+        target_organization_id: input.organizationId ?? null,
+      });
+      return normalizeMaintenanceIssueDetail(rawDetail);
+    },
+    async getSupervisorMaintenanceIssueDetail(input) {
+      const rawDetail = await rpcObject("get_supervisor_maintenance_issue_detail", {
+        actor_user_id: input.actorUserId,
+        target_branch_id: input.branchId,
+        target_issue_id: input.issueId,
+      });
+      return normalizeMaintenanceIssueDetail(rawDetail);
+    },
+    async getManagedMaintenanceIssueDetail(input) {
+      const rawDetail = await rpcObject("get_managed_maintenance_issue_detail", {
+        actor_user_id: input.actorUserId,
+        target_organization_id: input.organizationId,
+        target_issue_id: input.issueId,
+      });
+      return normalizeMaintenanceIssueDetail(rawDetail, { omitAssignedTo: true });
+    },
+    async createMaintenanceIssueAttachmentReadUrl(input) {
+      if ((input.actorUserId == null) === (input.accessUserId == null)) {
+        throw new OperationalAccessError();
+      }
+      const rawRows = await rpc("get_maintenance_issue_attachment_for_read", {
+        actor_user_id: input.actorUserId ?? null,
+        access_user_id: input.accessUserId ?? null,
+        target_issue_id: input.issueId,
+        target_attachment_id: input.attachmentId,
+        target_organization_id: input.organizationId ?? null,
+      });
+      return signSingleMaintenanceIssueAttachment(rawRows, input.issueId);
+    },
+    async createSupervisorMaintenanceIssueAttachmentReadUrl(input) {
+      const rawRows = await rpc("get_supervisor_maintenance_issue_attachment_for_read", {
+        actor_user_id: input.actorUserId,
+        target_branch_id: input.branchId,
+        target_issue_id: input.issueId,
+        target_attachment_id: input.attachmentId,
+      });
+      return signSingleMaintenanceIssueAttachment(rawRows, input.issueId);
+    },
+    async createManagedMaintenanceIssueAttachmentReadUrl(input) {
+      const rawRows = await rpc("get_managed_maintenance_issue_attachment_for_read", {
+        actor_user_id: input.actorUserId,
+        target_organization_id: input.organizationId,
+        target_issue_id: input.issueId,
+        target_attachment_id: input.attachmentId,
+      });
+      return signSingleMaintenanceIssueAttachment(rawRows, input.issueId);
     },
     async listManagedTeams(actorUserId, organizationId) {
       await applyDueScheduledTeamMoves({ organizationId });
