@@ -786,6 +786,16 @@ const maintenanceIssueStatusCountsResponseSchema = z.object({
   completed: z.number().int().nonnegative(),
   all: z.number().int().nonnegative(),
 }).strict();
+const maintenanceIssueStatusCountsV2ResponseSchema = maintenanceIssueStatusCountsResponseSchema.extend({
+  urgent_high: z.number().int().nonnegative(),
+}).strict();
+const maintenanceIssueDateCountsResponseSchema = z.object({
+  reference_date: dateOnlySchema,
+  yesterday_date: dateOnlySchema,
+  all: z.number().int().nonnegative(),
+  today: z.number().int().nonnegative(),
+  yesterday: z.number().int().nonnegative(),
+}).strict();
 const maintenanceIssuePageCursorResponseSchema = z.object({
   created_at: z.string().min(1),
   id: z.uuid(),
@@ -798,8 +808,13 @@ const maintenanceIssuePageResponseSchema = z.object({
   total_count: z.number().int().nonnegative().nullable(),
   status_counts: maintenanceIssueStatusCountsResponseSchema.nullable(),
 }).strict();
+const maintenanceIssuePageV2ResponseSchema = maintenanceIssuePageResponseSchema.extend({
+  status_counts: maintenanceIssueStatusCountsV2ResponseSchema.nullable(),
+  date_counts: maintenanceIssueDateCountsResponseSchema.nullable(),
+}).strict();
 const managedMaintenanceIssuePageResponseSchema = maintenanceIssuePageResponseSchema.extend({
   maintenance_issues: z.array(managedMaintenanceIssueSummaryResponseRowSchema).max(100),
+  status_counts: maintenanceIssueStatusCountsV2ResponseSchema.nullable(),
 }).strict();
 const maintenanceIssueDetailPhotoResponseSchema = z.object({
   id: z.uuid(),
@@ -1183,12 +1198,16 @@ const hasValidDateRangeAndCursorPair = (value: {
   date_to?: string;
   cursor_created_at?: string;
   cursor_id?: string;
+  branch_id?: string;
+  location_scope?: "branch" | "office";
 }) => (!value.date_from || !value.date_to || value.date_from <= value.date_to)
-  && ((value.cursor_created_at === undefined) === (value.cursor_id === undefined));
+  && ((value.cursor_created_at === undefined) === (value.cursor_id === undefined))
+  && !(value.branch_id !== undefined && value.location_scope === "office");
 const maintenanceIssuePageQuerySchema = z.object({
   ...maintenanceIssuePageQueryCommonShape,
   organization_id: z.uuid().optional(),
   branch_id: z.uuid().optional(),
+  location_scope: maintenanceIssueLocationScopeSchema.optional(),
 }).strict().refine(hasValidDateRangeAndCursorPair);
 const supervisorMaintenanceIssuePageQuerySchema = z.object({
   ...maintenanceIssuePageQueryCommonShape,
@@ -1196,6 +1215,7 @@ const supervisorMaintenanceIssuePageQuerySchema = z.object({
 const managedMaintenanceIssuePageQuerySchema = z.object({
   ...maintenanceIssuePageQueryCommonShape,
   branch_id: z.uuid().optional(),
+  location_scope: maintenanceIssueLocationScopeSchema.optional(),
 }).strict().refine(hasValidDateRangeAndCursorPair);
 const managedMaintenancePurchaseQuerySchema=z.object({branch_id:z.uuid().optional(),issue_status:maintenanceIssueStatusSchema.optional(),payment_status:z.enum(["unpaid","reimbursed"]).optional(),vendor:z.string().trim().min(1).max(120).optional(),date_from:dateOnlySchema.optional(),date_to:dateOnlySchema.optional(),purchase_type:maintenancePurchaseTypeSchema.optional()}).strict().refine((value)=>!value.date_from||!value.date_to||value.date_from<=value.date_to);
 const pinBodySchema = z.object({
@@ -8170,6 +8190,7 @@ export function createApp(
             accessUserId: actor.accessUserId,
             organizationId: actor.organizationId ?? query.data.organization_id ?? null,
             branchId: query.data.branch_id ?? null,
+            locationScope: query.data.location_scope ?? null,
             status: query.data.status ?? null,
             priority: query.data.priority ?? null,
             category: query.data.category ?? null,
@@ -8181,7 +8202,7 @@ export function createApp(
             pageSize: query.data.page_size,
             includeCounts: query.data.include_counts,
           });
-          const result = maintenanceIssuePageResponseSchema.parse(operationalResult);
+          const result = maintenanceIssuePageV2ResponseSchema.parse(operationalResult);
           response.setHeader("Cache-Control", "private, no-store");
           response.status(200).json(result);
           return;
@@ -10458,6 +10479,7 @@ export function createApp(
             actorUserId:auth.userId,
             organizationId:organizationId.data,
             branchId:query.data.branch_id??null,
+            locationScope:query.data.location_scope??null,
             status:query.data.status??null,
             priority:query.data.priority??null,
             category:query.data.category??null,

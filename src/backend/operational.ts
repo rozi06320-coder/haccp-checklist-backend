@@ -559,6 +559,16 @@ const maintenanceIssueStatusCountsRpcSchema = z.object({
   completed: z.number().int().nonnegative(),
   all: z.number().int().nonnegative(),
 }).strict();
+const maintenanceIssueStatusCountsV2RpcSchema = maintenanceIssueStatusCountsRpcSchema.extend({
+  urgent_high: z.number().int().nonnegative(),
+}).strict();
+const maintenanceIssueDateCountsRpcSchema = z.object({
+  reference_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  yesterday_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  all: z.number().int().nonnegative(),
+  today: z.number().int().nonnegative(),
+  yesterday: z.number().int().nonnegative(),
+}).strict();
 const maintenanceIssuePageCursorRpcSchema = z.object({
   created_at: z.string().min(1),
   id: uuid,
@@ -571,8 +581,13 @@ const maintenanceIssuePageRpcSchema = z.object({
   total_count: z.number().int().nonnegative().nullable(),
   status_counts: maintenanceIssueStatusCountsRpcSchema.nullable(),
 }).strict();
+const maintenanceIssuePageV2RpcSchema = maintenanceIssuePageRpcSchema.extend({
+  status_counts: maintenanceIssueStatusCountsV2RpcSchema.nullable(),
+  date_counts: maintenanceIssueDateCountsRpcSchema.nullable(),
+}).strict();
 const managedMaintenanceIssuePageRpcSchema = maintenanceIssuePageRpcSchema.extend({
   maintenance_issues: z.array(managedMaintenanceIssueSummaryRpcRow).max(100),
+  status_counts: maintenanceIssueStatusCountsV2RpcSchema.nullable(),
 }).strict();
 const maintenanceIssueAttachmentReadRpcRow = z.object({
   id: uuid,
@@ -1130,6 +1145,7 @@ export type OperationalAdmin = {
     accessUserId?: string | null;
     organizationId?: string | null;
     branchId?: string | null;
+    locationScope?: z.infer<typeof maintenanceIssueLocationScope> | null;
     status?: z.infer<typeof maintenanceIssueStatus> | null;
     priority?: z.infer<typeof maintenanceIssuePriority> | null;
     category?: z.infer<typeof maintenanceIssueCategory> | null;
@@ -1159,6 +1175,7 @@ export type OperationalAdmin = {
     actorUserId: string;
     organizationId: string;
     branchId?: string | null;
+    locationScope?: z.infer<typeof maintenanceIssueLocationScope> | null;
     status?: z.infer<typeof maintenanceIssueStatus> | null;
     priority?: z.infer<typeof maintenanceIssuePriority> | null;
     category?: z.infer<typeof maintenanceIssueCategory> | null;
@@ -2251,9 +2268,9 @@ export function createOperationalAdmin(
       return inFlightMaintenancePaginationReadiness;
     }
     const probes: Array<{ name: string; params: Record<string, unknown> }> = [
-      { name: "list_maintenance_issues_page", params: { actor_user_id: ZERO_UUID, access_user_id: null, requested_page_size: 0 } },
+      { name: "list_maintenance_issues_page_v2", params: { actor_user_id: ZERO_UUID, access_user_id: null, requested_page_size: 0 } },
       { name: "list_supervisor_maintenance_issues_page", params: { actor_user_id: ZERO_UUID, target_branch_id: ZERO_UUID, requested_page_size: 0 } },
-      { name: "list_managed_maintenance_issues_page", params: { actor_user_id: ZERO_UUID, target_organization_id: ZERO_UUID, requested_page_size: 0 } },
+      { name: "list_managed_maintenance_issues_page_v2", params: { actor_user_id: ZERO_UUID, target_organization_id: ZERO_UUID, requested_page_size: 0 } },
       { name: "get_maintenance_issue_detail", params: { actor_user_id: ZERO_UUID, access_user_id: null, target_issue_id: null } },
       { name: "get_supervisor_maintenance_issue_detail", params: { actor_user_id: ZERO_UUID, target_branch_id: ZERO_UUID, target_issue_id: null } },
       { name: "get_managed_maintenance_issue_detail", params: { actor_user_id: ZERO_UUID, target_organization_id: ZERO_UUID, target_issue_id: null } },
@@ -3879,14 +3896,15 @@ export function createOperationalAdmin(
       if ((input.actorUserId == null) === (input.accessUserId == null)) {
         throw new OperationalAccessError();
       }
-      const rawPage = await rpcObject("list_maintenance_issues_page", {
+      const rawPage = await rpcObject("list_maintenance_issues_page_v2", {
         actor_user_id: input.actorUserId ?? null,
         access_user_id: input.accessUserId ?? null,
         target_organization_id: input.organizationId ?? null,
         branch_filter: input.branchId ?? null,
+        location_scope_filter: input.locationScope ?? null,
         ...buildMaintenancePageFilterParams(input),
       });
-      return maintenanceIssuePageRpcSchema.parse(rawPage);
+      return maintenanceIssuePageV2RpcSchema.parse(rawPage);
     },
     async listSupervisorMaintenanceIssuesPage(input) {
       const rawPage = await rpcObject("list_supervisor_maintenance_issues_page", {
@@ -3897,10 +3915,11 @@ export function createOperationalAdmin(
       return maintenanceIssuePageRpcSchema.parse(rawPage);
     },
     async listManagedMaintenanceIssuesPage(input) {
-      const rawPage = await rpcObject("list_managed_maintenance_issues_page", {
+      const rawPage = await rpcObject("list_managed_maintenance_issues_page_v2", {
         actor_user_id: input.actorUserId,
         target_organization_id: input.organizationId,
         branch_filter: input.branchId ?? null,
+        location_scope_filter: input.locationScope ?? null,
         ...buildMaintenancePageFilterParams(input),
       });
       return managedMaintenanceIssuePageRpcSchema.parse(rawPage);
