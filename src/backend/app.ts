@@ -26,6 +26,16 @@ import {
 import { errorHandler, HttpError, notFoundHandler } from "./errors";
 import { branchLocalDate, canonicalizeMaintenancePurchasePayload, MAX_MAINTENANCE_ISSUE_PHOTO_BYTES, MAX_MAINTENANCE_ISSUE_PHOTOS, MAX_MAINTENANCE_PURCHASE_PHOTOS, MAX_PURCHASE_INVOICE_BYTES, MAX_PURCHASE_REQUEST_PRODUCT_PHOTO_BYTES, MAX_SUPPLIER_RECEIVING_PHOTO_BYTES, OperationalAccessError, OperationalAttachmentNotFoundError, OperationalConflictError, OperationalDuplicateColdStorageEquipmentCodeError, OperationalDuplicateStaffCodeError, OperationalHygieneSubmittedError, OperationalIdempotencyConflictError, OperationalInputError, OperationalTeamAlreadyAssignedError, OperationalTeamNameConflictError, purchaseInvoiceMime, purchaseRequestProductPhotoMime, supplierReceivingPhotoMime, maintenanceIssuePhotoMime, maintenancePurchaseReceiptMime, SupervisorPromotionConflictDiagnosticError, type MaintenanceIssuesStageTiming, type MaintenanceIssuesTimingDiagnostics } from "./operational";
 import { CatalogMappedIngredientError, ChecklistAccessError, ChecklistAlreadySubmittedError, ChecklistConflictError, ChecklistInputError, ChecklistNotFoundError, ManagementOverviewUnavailableError, MAX_SALES_TRACKING_PHOTO_BYTES, runWithStorageSignal, SalesTrackingOnlineProviderBreakdownRequiredError, type ColdStorageDraftDiagnosticContext, type ColdStorageDraftDiagnosticEvent, type ColdStorageDraftEventSource } from "./checklist-persistence";
+import {
+  buildSalesTrackingExportZipFilename,
+  isSalesTrackingExportDateRangeValid,
+  SALES_TRACKING_PHOTO_EXPORT_MAX_BYTES,
+  SALES_TRACKING_PHOTO_EXPORT_MAX_DAYS,
+  SALES_TRACKING_PHOTO_EXPORT_MAX_PHOTOS,
+  SalesTrackingExportConcurrencyGuard,
+  SalesTrackingPhotoExportLimitError,
+  streamSalesTrackingPhotoZip,
+} from "./sales-tracking-photo-export";
 import { evidenceMimeSchema, EvidenceAccessError, EvidenceConflictError, EvidenceInputError, EvidenceUnavailableError, MAX_EVIDENCE_BYTES } from "./evidence";
 import { BrandingAccessError, BrandingInputError, BrandingUnavailableError, MAX_BRANDING_BYTES } from "./branding";
 import { MaintenancePushAccessError, MaintenancePushConflictError, MaintenancePushInputError, MaintenancePushUnavailableError } from "./maintenance-push";
@@ -2057,6 +2067,12 @@ const managerSalesTrackingPeriodEvidenceQuerySchema=z.object({
   date_from:dateOnlySchema,date_to:dateOnlySchema,branch_id:z.uuid().optional(),
   page_size:z.coerce.number().int().min(1).max(50).default(24),cursor:z.string().min(1).max(1024).optional(),
 }).strict().refine(isSalesTrackingPeriodRangeValid);
+const managerSalesTrackingPeriodEvidenceExportQuerySchema=z.object({
+  date_from:dateOnlySchema,
+  date_to:dateOnlySchema,
+  branch_id:z.uuid().optional(),
+  preflight:z.literal("1").optional(),
+}).strict();
 const managerSalesTrackingPeriodEvidenceRenewalBodySchema=z.object({
   date_from:dateOnlySchema,date_to:dateOnlySchema,branch_id:z.uuid().optional(),
   attachment_ids:z.array(z.uuid()).min(1).max(50),
@@ -3229,7 +3245,7 @@ export function createApp(
     if (/^\/api\/v1\/internal-admin\/organizations\/[^/]+\/managers\/[^/]+\/reset-password(?:\/step-up)?$/.test(request.path)) {
       response.setHeader("Cache-Control", "private, no-store");
     }
-    if (/^\/api\/v1\/management\/organizations\/[^/]+\/sales-tracking\/(?:period-summary|period-evidence(?:\/renew)?)$/.test(request.path)) {
+    if (/^\/api\/v1\/management\/organizations\/[^/]+\/sales-tracking\/(?:period-summary|period-evidence(?:\/(?:renew|export))?)$/.test(request.path)) {
       response.setHeader("Cache-Control", "private, no-store");
     }
     next();
@@ -3459,6 +3475,26 @@ export function createApp(
           429,
           "rate_limited",
           "Too many evidence requests. Try again later.",
+        ),
+      );
+    },
+  });
+  const salesTrackingPhotoExportConcurrencyGuard = new SalesTrackingExportConcurrencyGuard();
+  const salesTrackingPhotoExportRateLimit = rateLimit({
+    windowMs: 60_000,
+    limit: 10,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    validate: { trustProxy: false, xForwardedForHeader: false },
+    keyGenerator(request) {
+      return request.auth?.userId ?? ipKeyGenerator(request.ip ?? "unknown");
+    },
+    handler(_request, _response, next) {
+      next(
+        new HttpError(
+          429,
+          "rate_limited",
+          "Too many photo export requests. Please wait a moment and try again.",
         ),
       );
     },
@@ -11457,6 +11493,145 @@ export function createApp(
     response.setHeader("Cache-Control","private, no-store");
     response.status(200).json(result);
   }catch(error){next(error instanceof HttpError?error:salesTrackingPeriodError(error));}finally{cleanup();}});
+
+  app.get("/api/v1/management/organizations/:organizationId/sales-tracking/period-evidence/export",protectedRateLimit,authenticate,salesTrackingPhotoExportRateLimit,async(request,response,next)=>{
+    const { signal: requestSignal, cleanup } = createHttpRequestAbortSignal(request, response);
+    let releaseLock: (() => void) | null = null;
+    try{
+      if(!config.salesTrackingPhotoExportEnabled){
+        throw new HttpError(503,"service_unavailable","Sales Tracking photo export is currently disabled.");
+      }
+      const org=organizationIdSchema.safeParse(request.params.organizationId);
+      const query=managerSalesTrackingPeriodEvidenceExportQuerySchema.safeParse(request.query);
+      if(!org.success||!query.success){
+        throw new HttpError(400,"bad_request","The request is invalid.");
+      }
+      const rangeCheck=isSalesTrackingExportDateRangeValid(query.data.date_from,query.data.date_to,SALES_TRACKING_PHOTO_EXPORT_MAX_DAYS);
+      if(!rangeCheck.valid){
+        if(rangeCheck.reason==="too_many_days"){
+          throw new HttpError(422,"unprocessable_entity",`Date range cannot exceed ${SALES_TRACKING_PHOTO_EXPORT_MAX_DAYS} inclusive days for bulk photo export.`);
+        }
+        throw new HttpError(400,"bad_request","Invalid date range.");
+      }
+      const auth=requireAuthContext(request);
+      const context=await loadActiveUser(request);
+      const allowed=await auth.userContext.hasOrganizationManagerAccess(auth.userId,org.data);
+      if(context.must_change_password||!allowed){
+        throw new HttpError(403,"forbidden","Access is denied.");
+      }
+      if(query.data.branch_id&&!(await auth.userContext.validateActiveBranches(org.data,[query.data.branch_id]))){
+        throw new HttpError(403,"forbidden","Access is denied.");
+      }
+      const persistence=dependencies.checklistPersistence;
+      if(!persistence?.listManagedSalesTrackingPeriodEvidenceExportMetadata||!persistence?.downloadSalesTrackingEvidenceObject){
+        throw new HttpError(503,"service_unavailable","Sales Tracking photo export is unavailable.");
+      }
+
+      const isPreflight=query.data.preflight==="1";
+      if(isPreflight){
+        const lockCheck=salesTrackingPhotoExportConcurrencyGuard.canAcquire(auth.userId);
+        if(!lockCheck.allowed){
+          throw new HttpError(
+            429,
+            "rate_limited",
+            lockCheck.reason==="user_active"
+              ? "Another photo export is already in progress for your account."
+              : "Too many photo exports are currently in progress. Please try again shortly.",
+          );
+        }
+      }else{
+        const lock=salesTrackingPhotoExportConcurrencyGuard.acquire(auth.userId);
+        if(!lock.ok){
+          throw new HttpError(
+            429,
+            "rate_limited",
+            lock.reason==="user_active"
+              ? "Another photo export is already in progress for your account."
+              : "Too many photo exports are currently in progress. Please try again shortly.",
+          );
+        }
+        releaseLock=lock.release;
+      }
+
+      const metadata=await runWithStorageSignal(requestSignal,()=>
+        persistence.listManagedSalesTrackingPeriodEvidenceExportMetadata!({
+          actorUserId:auth.userId,
+          organizationId:org.data,
+          dateFrom:query.data.date_from,
+          dateTo:query.data.date_to,
+          branchId:query.data.branch_id??null,
+          maxPhotos:SALES_TRACKING_PHOTO_EXPORT_MAX_PHOTOS,
+          maxBytes:SALES_TRACKING_PHOTO_EXPORT_MAX_BYTES,
+        }),
+      );
+
+      if(metadata.items.length===0){
+        throw new HttpError(404,"not_found","No photos found for the selected date range and branch filter.");
+      }
+      if(metadata.items.length>SALES_TRACKING_PHOTO_EXPORT_MAX_PHOTOS){
+        throw new HttpError(422,"unprocessable_entity",`Export exceeds the maximum limit of ${SALES_TRACKING_PHOTO_EXPORT_MAX_PHOTOS} photos.`);
+      }
+      if(metadata.total_bytes>SALES_TRACKING_PHOTO_EXPORT_MAX_BYTES){
+        throw new HttpError(422,"unprocessable_entity",`Export exceeds the maximum total size of ${Math.floor(SALES_TRACKING_PHOTO_EXPORT_MAX_BYTES/(1024*1024))} MiB.`);
+      }
+
+      const filename=buildSalesTrackingExportZipFilename(query.data.date_from,query.data.date_to);
+      if(isPreflight){
+        response.setHeader("Cache-Control","private, no-store");
+        response.setHeader("X-Content-Type-Options","nosniff");
+        response.status(200).json({
+          ok:true,
+          filename,
+          photo_count:metadata.items.length,
+          total_bytes:metadata.total_bytes,
+          authority_revision:metadata.authority_revision,
+          scope:{
+            organization_id:org.data,
+            branch_id:query.data.branch_id??null,
+            date_from:query.data.date_from,
+            date_to:query.data.date_to,
+          },
+          limits:{
+            max_days:SALES_TRACKING_PHOTO_EXPORT_MAX_DAYS,
+            max_photos:SALES_TRACKING_PHOTO_EXPORT_MAX_PHOTOS,
+            max_bytes:SALES_TRACKING_PHOTO_EXPORT_MAX_BYTES,
+          },
+        });
+        return;
+      }
+
+      await streamSalesTrackingPhotoZip({
+        response,
+        signal:requestSignal,
+        scope:{
+          organization_id:org.data,
+          branch_id:query.data.branch_id??null,
+          date_from:query.data.date_from,
+          date_to:query.data.date_to,
+        },
+        authorityRevision:metadata.authority_revision,
+        items:metadata.items,
+        downloadObject:(storagePath,fileSignal,maxObjectBytes)=>persistence.downloadSalesTrackingEvidenceObject!(storagePath,fileSignal,maxObjectBytes),
+      });
+    }catch(error){
+      if(response.headersSent){
+        if(!response.writableEnded&&!response.destroyed){
+          response.destroy();
+        }
+        return;
+      }
+      if(error instanceof SalesTrackingPhotoExportLimitError){
+        next(new HttpError(422,"unprocessable_entity",error.message));
+        return;
+      }
+      next(error instanceof HttpError?error:salesTrackingPeriodError(error));
+    }finally{
+      if(releaseLock){
+        releaseLock();
+      }
+      cleanup();
+    }
+  });
 
 	  app.patch("/api/v1/management/organizations/:organizationId/sales-tracking/:reportId/review-status",protectedRateLimit,authenticate,async(request,response,next)=>{try{
 	    const org=organizationIdSchema.safeParse(request.params.organizationId),report=z.uuid().safeParse(request.params.reportId),body=managerSalesTrackingReviewBodySchema.safeParse(request.body);
