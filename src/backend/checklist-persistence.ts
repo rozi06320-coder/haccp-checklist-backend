@@ -300,6 +300,7 @@ export type ChecklistPersistence = {
   prepareSalesTrackingPhotoUpload?(input:{actorUserId:string;branchId:string;businessDate:string;reportId?:string|null;expectedRevision:number;mimeType:string;originalFilename:string;sizeBytes:number;replacementAttachmentId?:string|null}):Promise<unknown>;
   finalizeSalesTrackingPhotoUpload?(input:{actorUserId:string;branchId:string;businessDate:string;reportId:string;expectedRevision:number;attachmentId:string;mimeType:string;originalFilename:string;sizeBytes:number;replacementAttachmentId?:string|null}):Promise<unknown>;
   removeSalesTrackingPhoto?(input:{actorUserId:string;branchId:string;reportId:string;attachmentId:string;expectedRevision:number}):Promise<unknown>;
+  getSalesTrackingUnsubmittedDates?(actorUserId:string,branchId:string,lookbackDays?:number):Promise<unknown>;
   getFinancialClosingCurrentState?(actorUserId:string,branchId:string):Promise<unknown>;
   saveFinancialClosingDraft?(input:{actorUserId:string;branchId:string;expectedRevision:number;items:unknown[]}):Promise<unknown>;
   submitFinancialClosing?(input:{actorUserId:string;branchId:string;expectedRevision:number;items:unknown[]}):Promise<unknown>;
@@ -1381,6 +1382,19 @@ export function createChecklistPersistence(
 	   const mutation=salesTrackingAttachmentsMutation.parse(await rpc("remove_sales_tracking_attachment_v2",{actor_user_id:input.actorUserId,target_branch_id:input.branchId,target_report_id:input.reportId,target_attachment_id:input.attachmentId,expected_revision:input.expectedRevision}));
 	   if(mutation.old_storage_path)await salesTrackingPhotoStorage.remove([mutation.old_storage_path]);
 	   return{attachments:await safeSalesTrackingAttachments(mutation.attachments)};
+	  },
+	  async getSalesTrackingUnsubmittedDates(actorUserId,branchId,lookbackDays=30){
+	   return z.object({
+	    applicable:z.boolean(),
+	    current_business_date:z.iso.date(),
+	    today_submitted:z.boolean(),
+	    lookback_days:z.number().int().positive(),
+	    missing_dates:z.array(z.object({business_date:z.iso.date(),has_draft:z.boolean()}).strict()),
+	   }).strict().parse(await rpc("list_branch_unsubmitted_sales_tracking_dates",{
+	    actor_user_id:actorUserId,
+	    target_branch_id:branchId,
+	    lookback_days:lookbackDays,
+	   }));
 	  },
 	  getFinancialClosingCurrentState:(actorUserId,branchId)=>rpc("get_financial_closing_current_state",{actor_user_id:actorUserId,target_branch_id:branchId}),
 	  saveFinancialClosingDraft:(input)=>rpc("save_financial_closing_draft",{actor_user_id:input.actorUserId,target_branch_id:input.branchId,expected_revision:input.expectedRevision,report_items:input.items}),
