@@ -10837,6 +10837,17 @@ export function createApp(
     response.setHeader("Cache-Control","private, no-store");response.status(200).json({current});
   }catch(error){next(error instanceof HttpError?error:checklistError(error));}});
 
+  app.get("/api/v1/supervisor/branches/:branchId/checklists/sales_tracking/unsubmitted-dates",protectedRateLimit,authenticate,async(request,response,next)=>{try{
+    const branch=branchIdSchema.safeParse(request.params.branchId);
+    const query=z.object({lookback_days:z.coerce.number().int().min(1).max(60).optional()}).strict().safeParse(request.query);
+    if(!branch.success||!query.success)throw new HttpError(400,"bad_request","The request is invalid.");
+    const auth=requireAuthContext(request),context=await loadActiveUser(request);
+    if(context.must_change_password||context.managed_organizations.length>0||!context.branches.some(item=>item.id===branch.data&&item.role==="branch_manager"))throw new HttpError(403,"forbidden","Access is denied.");
+    if(!dependencies.checklistPersistence?.getSalesTrackingUnsubmittedDates)throw new HttpError(503,"service_unavailable","The service is unavailable.");
+    const result=await dependencies.checklistPersistence.getSalesTrackingUnsubmittedDates(auth.userId,branch.data,query.data.lookback_days??30);
+    response.setHeader("Cache-Control","private, no-store");response.status(200).json(result);
+  }catch(error){next(error instanceof HttpError?error:checklistError(error));}});
+
   app.post("/api/v1/supervisor/branches/:branchId/checklists/sales_tracking/:reportId/correction",protectedRateLimit,authenticate,async(request,response,next)=>{try{
     const branch=branchIdSchema.safeParse(request.params.branchId),report=z.uuid().safeParse(request.params.reportId),body=z.object({expected_review_revision:z.number().int().nonnegative()}).strict().safeParse(request.body);
     if(!branch.success||!report.success||!body.success)throw new HttpError(400,"bad_request","The request is invalid.");
