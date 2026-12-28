@@ -46,6 +46,7 @@ const environmentSchema = z
     EMPLOYEE_LEFT_COMPANY_DATE_ENABLED: disabledByDefaultFlag,
     MAINTENANCE_PAGINATION_ENABLED: disabledByDefaultFlag,
     SALES_TRACKING_PHOTO_EXPORT_ENABLED: disabledByDefaultFlag,
+    COLD_STORAGE_PHOTO_EVIDENCE_ENABLED: disabledByDefaultFlag,
     SUPERVISOR_NOTIFICATION_SCHEDULER_SECRET: z.string().min(32).max(4_096).optional(),
     TRAINING_ORGANIZATION_SLUG: z.string().trim().toLowerCase().min(1).max(120).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).optional(),
     TRAINING_LEARNER_AUTH_ENABLED: disabledByDefaultFlag,
@@ -138,6 +139,7 @@ export type BackendConfig = {
   employeeLeftCompanyDateEnabled?: boolean;
   maintenancePaginationEnabled?: boolean;
   salesTrackingPhotoExportEnabled?: boolean;
+  coldStoragePhotoEvidenceEnabled?: boolean;
   trainingOrganizationSlug?: string;
   trainingLearnerAuthEnabled?: boolean;
   trainingDbCurriculumEnabled?: boolean;
@@ -195,6 +197,7 @@ export function loadBackendConfig(
     employeeLeftCompanyDateEnabled: result.data.EMPLOYEE_LEFT_COMPANY_DATE_ENABLED,
     maintenancePaginationEnabled: result.data.MAINTENANCE_PAGINATION_ENABLED,
     salesTrackingPhotoExportEnabled: result.data.SALES_TRACKING_PHOTO_EXPORT_ENABLED,
+    coldStoragePhotoEvidenceEnabled: result.data.COLD_STORAGE_PHOTO_EVIDENCE_ENABLED,
     trainingOrganizationSlug: result.data.TRAINING_ORGANIZATION_SLUG,
     trainingLearnerAuthEnabled: result.data.TRAINING_LEARNER_AUTH_ENABLED,
     trainingDbCurriculumEnabled: result.data.TRAINING_DB_CURRICULUM_ENABLED,

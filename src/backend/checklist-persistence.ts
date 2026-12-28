@@ -346,6 +346,12 @@ export type ChecklistPersistence = {
   listSupervisor(input:{actorUserId:string;branchId:string;page:number;pageSize:number;type?:string}):Promise<unknown>;
   listOilTrackingSupervisor?(input:{actorUserId:string;branchId:string;page:number;pageSize:number}):Promise<unknown>;
   listColdStorageSupervisor?(input:{actorUserId:string;branchId:string;page:number;pageSize:number}):Promise<unknown>;
+  prepareColdStoragePhotoUpload?(input:{actorUserId:string;branchId:string;slot:string;equipmentId:string;mimeType:"image/jpeg"|"image/png"|"image/webp";sizeBytes:number;originalFilename:string}):Promise<{submission_id:string;attachment_id:string;signed_upload_url:string;original_filename:string}>;
+  finalizeColdStoragePhotoUpload?(input:{actorUserId:string;branchId:string;submissionId:string;slot:string;equipmentId:string;attachmentId:string;mimeType:"image/jpeg"|"image/png"|"image/webp";sizeBytes:number;originalFilename:string}):Promise<{attachment:ColdStorageSignedAttachment}>;
+  removeColdStoragePhoto?(input:{actorUserId:string;branchId:string;submissionId:string;slot:string;equipmentId:string}):Promise<{removed:boolean}>;
+  listColdStorageCurrentPhotos?(input:{actorUserId:string;branchId:string}):Promise<ColdStorageSignedAttachment[]>;
+  listColdStorageSubmissionPhotos?(input:{actorUserId:string;submissionId:string;organizationId?:string|null}):Promise<ColdStorageSignedAttachment[]>;
+  createColdStoragePhotoReadUrl?(input:{actorUserId:string;attachmentId:string;organizationId?:string|null}):Promise<{signed_url:string;expires_in:number;original_name:string}>;
   getReport(actorUserId:string,reportId:string,managerMode:boolean):Promise<unknown>;
   getOilTrackingReport?(actorUserId:string,reportId:string):Promise<unknown>;
   getColdStorageReport?(actorUserId:string,reportId:string):Promise<unknown>;
@@ -805,7 +811,49 @@ export function salesTrackingSubmitRpcArgs(actorUserId:string,branchId:string,ex
 }
 
 export const MAX_SALES_TRACKING_PHOTO_BYTES=5*1024*1024;
+export const MAX_COLD_STORAGE_PHOTO_BYTES=1024*1024; // 1 MiB compressed limit
 const SALES_TRACKING_EVIDENCE_BUCKET="sales-tracking-evidence";
+const COLD_STORAGE_EVIDENCE_BUCKET="cold-storage-evidence";
+const COLD_STORAGE_PHOTO_URL_SECONDS=5*60;
+
+export type ColdStorageSignedAttachment={
+  id:string;
+  submission_id:string;
+  equipment_id:string;
+  slot:string;
+  original_filename:string;
+  mime_type:"image/jpeg"|"image/png"|"image/webp";
+  size_bytes:number;
+  created_at:string;
+  availability:"available"|"missing_object"|"signing_unavailable";
+  url:string|null;
+};
+
+const coldStoragePreparedSchema=z.object({
+  submission_id:z.uuid(),
+  organization_id:z.uuid(),
+  branch_id:z.uuid(),
+  business_date:z.string(),
+  slot:z.string(),
+  equipment_id:z.string().min(1).max(80),
+}).strict();
+
+const coldStorageAttachmentRowSchema=z.object({
+  id:z.uuid(),
+  submission_id:z.uuid(),
+  equipment_id:z.string(),
+  slot:z.string(),
+  storage_path:z.string(),
+  original_filename:z.string(),
+  mime_type:z.enum(["image/jpeg","image/png","image/webp"]),
+  size_bytes:z.union([z.number(),z.string()]),
+  created_at:z.string().optional().default(""),
+}).strict();
+
+const coldStorageFinalizeRpcSchema=z.object({
+  old_storage_path:z.string().nullable(),
+  attachment:coldStorageAttachmentRowSchema.omit({storage_path:true}),
+}).strict();
 const SALES_TRACKING_PHOTO_URL_SECONDS=5*60;
 
 export async function mapWithBoundedConcurrency<T,R>(items:readonly T[],limit:number,work:(item:T,index:number)=>Promise<R>):Promise<R[]>{
@@ -1017,6 +1065,7 @@ export function createChecklistPersistence(
     global: { fetch: customStorageFetch },
   });
   const salesTrackingPhotoStorage = client.storage.from(SALES_TRACKING_EVIDENCE_BUCKET);
+  const coldStoragePhotoStorage = client.storage.from(COLD_STORAGE_EVIDENCE_BUCKET);
  async function rpc(name:string,args:Record<string,unknown>){
   const result=await client.rpc(name,args);
  if(result.error)classifyChecklistRpcError(result.error.code,name==="save_phase4a_draft"||name==="submit_phase4a_opening",result.error.message);
@@ -1060,6 +1109,37 @@ export function createChecklistPersistence(
  }
  async function coldStorageDraftRpc(input:Parameters<NonNullable<ChecklistPersistence["saveColdStorageDraft"]>>[0]){
   return runColdStorageDraftRpc(()=>client.rpc("save_cold_storage_draft",{actor_user_id:input.actorUserId,target_branch_id:input.branchId,expected_revision:input.expectedRevision,equipment:input.equipment,readings:input.readings}),input.diagnostics);
+ }
+ async function signColdStorageAttachment(row:z.infer<typeof coldStorageAttachmentRowSchema>):Promise<ColdStorageSignedAttachment>{
+  let url:string|null=null;
+  let availability:ColdStorageSignedAttachment["availability"]="signing_unavailable";
+  try{
+   const meta=await coldStoragePhotoStorage.info(row.storage_path);
+   if(meta.error||!meta.data){
+    availability=salesTrackingEvidenceStorageFailureAvailability(meta.error);
+   }else{
+    const signed=await coldStoragePhotoStorage.createSignedUrl(row.storage_path,COLD_STORAGE_PHOTO_URL_SECONDS);
+    if(!signed.error&&signed.data?.signedUrl){
+     url=signed.data.signedUrl;
+     availability="available";
+    }
+   }
+  }catch{
+   availability="signing_unavailable";
+   url=null;
+  }
+  return{
+   id:row.id,
+   submission_id:row.submission_id,
+   equipment_id:row.equipment_id,
+   slot:row.slot,
+   original_filename:row.original_filename,
+   mime_type:row.mime_type,
+   size_bytes:Number(row.size_bytes),
+   created_at:row.created_at,
+   availability,
+   url,
+  };
  }
  async function safeSalesTrackingAttachment(attachment:z.infer<typeof salesTrackingAttachmentInternal>|null){
   if(!attachment)return null;
@@ -1130,6 +1210,103 @@ export function createChecklistPersistence(
   getColdStorageCurrentState:(actorUserId,branchId)=>rpc("get_cold_storage_current_state",{actor_user_id:actorUserId,target_branch_id:branchId}),
   saveColdStorageDraft:coldStorageDraftRpc,
   submitColdStorageSlot:(input)=>rpc("submit_cold_storage_slot",{actor_user_id:input.actorUserId,target_branch_id:input.branchId,expected_revision:input.expectedRevision,slot:input.slot,idempotency_key:input.idempotencyKey,request_hash:checklistRequestHash({type:"cold_storage",slot:input.slot,equipment:input.equipment,readings:input.readings}),equipment:input.equipment,readings:input.readings}),
+  async prepareColdStoragePhotoUpload(input){
+   const filename=salesTrackingPhotoFilename(input.originalFilename);
+   if(!["image/jpeg","image/png","image/webp"].includes(input.mimeType)||input.sizeBytes<=0||input.sizeBytes>MAX_COLD_STORAGE_PHOTO_BYTES)throw new ChecklistInputError();
+   const attachmentId=randomUUID();
+   const prepared=coldStoragePreparedSchema.parse(await rpc("prepare_cold_storage_attachment_upload",{
+    actor_user_id:input.actorUserId,
+    target_branch_id:input.branchId,
+    target_slot:input.slot,
+    target_equipment_id:input.equipmentId,
+    attachment_id:attachmentId,
+    attachment_mime_type:input.mimeType,
+   }));
+   const ext=input.mimeType==="image/jpeg"?"jpg":input.mimeType==="image/png"?"png":"webp";
+   const path=`${prepared.organization_id}/${prepared.branch_id}/cold-storage/${prepared.submission_id}/${prepared.slot.replace(":","")}/${attachmentId}.${ext}`;
+   const signed=await coldStoragePhotoStorage.createSignedUploadUrl(path,{upsert:false});
+   if(signed.error||!signed.data?.signedUrl)throw new Error("Checklist persistence unavailable.");
+   return{submission_id:prepared.submission_id,attachment_id:attachmentId,signed_upload_url:signed.data.signedUrl,original_filename:filename};
+  },
+  async finalizeColdStoragePhotoUpload(input){
+   const filename=salesTrackingPhotoFilename(input.originalFilename);
+   if(!["image/jpeg","image/png","image/webp"].includes(input.mimeType)||input.sizeBytes<=0||input.sizeBytes>MAX_COLD_STORAGE_PHOTO_BYTES)throw new ChecklistInputError();
+   const prepared=coldStoragePreparedSchema.parse(await rpc("prepare_cold_storage_attachment_upload",{
+    actor_user_id:input.actorUserId,
+    target_branch_id:input.branchId,
+    target_slot:input.slot,
+    target_equipment_id:input.equipmentId,
+    attachment_id:input.attachmentId,
+    attachment_mime_type:input.mimeType,
+   }));
+   if(prepared.submission_id!==input.submissionId)throw new ChecklistConflictError("PT409");
+   const ext=input.mimeType==="image/jpeg"?"jpg":input.mimeType==="image/png"?"png":"webp";
+   const path=`${prepared.organization_id}/${prepared.branch_id}/cold-storage/${prepared.submission_id}/${prepared.slot.replace(":","")}/${input.attachmentId}.${ext}`;
+   let finalized:z.infer<typeof coldStorageFinalizeRpcSchema>;
+   try{
+    const downloaded=await coldStoragePhotoStorage.download(path);
+    if(downloaded.error||!downloaded.data)throw new ChecklistInputError();
+    const bytes=Buffer.from(await downloaded.data.arrayBuffer());
+    if(bytes.length===0||bytes.length>MAX_COLD_STORAGE_PHOTO_BYTES)throw new ChecklistInputError();
+    salesTrackingPhotoMime(bytes,input.mimeType);
+    if(bytes.length!==input.sizeBytes)throw new ChecklistInputError();
+    finalized=coldStorageFinalizeRpcSchema.parse(await rpc("finalize_cold_storage_attachment",{
+     actor_user_id:input.actorUserId,
+     target_branch_id:input.branchId,
+     target_submission_id:input.submissionId,
+     target_slot:input.slot,
+     target_equipment_id:input.equipmentId,
+     attachment_id:input.attachmentId,
+     attachment_metadata:{storage_path:path,original_filename:filename,mime_type:input.mimeType,size_bytes:bytes.length},
+    }));
+   }catch(error){
+    try{await coldStoragePhotoStorage.remove([path]);}catch{}
+    throw error;
+   }
+   if(finalized.old_storage_path){
+    try{await coldStoragePhotoStorage.remove([finalized.old_storage_path]);}catch{}
+   }
+   const signed=await signColdStorageAttachment({...finalized.attachment,storage_path:path});
+   return{attachment:signed};
+  },
+  async removeColdStoragePhoto(input){
+   const res=z.object({old_storage_path:z.string().nullable(),removed:z.boolean()}).strict().parse(await rpc("remove_cold_storage_attachment",{
+    actor_user_id:input.actorUserId,
+    target_branch_id:input.branchId,
+    target_submission_id:input.submissionId,
+    target_slot:input.slot,
+    target_equipment_id:input.equipmentId,
+   }));
+   if(res.old_storage_path){
+    try{await coldStoragePhotoStorage.remove([res.old_storage_path]);}catch{}
+   }
+   return{removed:res.removed};
+  },
+  async listColdStorageCurrentPhotos(input){
+   const rows=z.array(coldStorageAttachmentRowSchema).parse(await rpc("list_cold_storage_current_attachments",{
+    actor_user_id:input.actorUserId,
+    target_branch_id:input.branchId,
+   }));
+   return mapWithBoundedConcurrency(rows,6,signColdStorageAttachment);
+  },
+  async listColdStorageSubmissionPhotos(input){
+   const rows=z.array(coldStorageAttachmentRowSchema).parse(await rpc("list_cold_storage_submission_attachments",{
+    actor_user_id:input.actorUserId,
+    target_submission_id:input.submissionId,
+    target_organization_id:input.organizationId??null,
+   }));
+   return mapWithBoundedConcurrency(rows,6,signColdStorageAttachment);
+  },
+  async createColdStoragePhotoReadUrl(input){
+   const row=coldStorageAttachmentRowSchema.omit({created_at:true}).parse(await rpc("get_cold_storage_attachment_for_read",{
+    actor_user_id:input.actorUserId,
+    target_attachment_id:input.attachmentId,
+    target_organization_id:input.organizationId??null,
+   }));
+   const signed=await coldStoragePhotoStorage.createSignedUrl(row.storage_path,COLD_STORAGE_PHOTO_URL_SECONDS);
+   if(signed.error||!signed.data?.signedUrl)throw new Error("Unable to sign Cold Storage photo.");
+   return{signed_url:signed.data.signedUrl,expires_in:COLD_STORAGE_PHOTO_URL_SECONDS,original_name:row.original_filename};
+  },
   async getSalesTrackingCurrentState(actorUserId,branchId,businessDate){const args=businessDate?{actor_user_id:actorUserId,target_branch_id:branchId,target_business_date:businessDate}:{actor_user_id:actorUserId,target_branch_id:branchId};return safeSalesTrackingCurrent(await rpc("get_sales_tracking_current_state",args));},
   async startSalesTrackingCorrection(input){return safeSalesTrackingCurrent(await rpc("start_sales_tracking_correction",{actor_user_id:input.actorUserId,target_branch_id:input.branchId,target_report_id:input.reportId,expected_review_revision:input.expectedReviewRevision}));},
   async saveSalesTrackingCorrection(input){const args=salesTrackingCorrectionRpcArgs(input.actorUserId,input.branchId,input.reportId,input.expectedRevision,input.entryPeriod,input.payload);return safeSalesTrackingCurrent(await runSalesTrackingCorrectionSaveRpc(()=>client.rpc("save_sales_tracking_correction",args),input.expectedRevision,input.diagnostics));},
