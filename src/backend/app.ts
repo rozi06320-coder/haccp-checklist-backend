@@ -2077,31 +2077,41 @@ const idempotencySchema=z.uuid();
 const uuidLikeSchema=z.string().regex(/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/);
 const pageQuerySchema=z.object({page:z.coerce.number().int().min(1).max(1000000).default(1),page_size:z.coerce.number().int().min(1).max(50).default(20),checklist_type:supervisorChecklistTypeSchema.optional()}).strict();
 const managerReportQuerySchema=z.object({page:z.coerce.number().int().min(1).default(1),page_size:z.coerce.number().int().min(1).max(50).default(20),date_from:dateOnlySchema.optional(),date_to:dateOnlySchema.optional(),branch_id:z.uuid().optional(),supervisor_user_id:z.uuid().optional(),checklist_type:managementReportChecklistTypeSchema.optional(),status:z.enum(["compliant","issues_found","in_progress","not_checked"]).optional(),search:z.string().trim().max(120).optional()}).strict();
-const managerSalesTrackingQuerySchema=z.object({date_from:dateOnlySchema.optional(),date_to:dateOnlySchema.optional(),branch_id:z.uuid().optional()}).strict();
+const branchIdsQuerySchema=z.preprocess((value)=>{
+  if(value===undefined||value==="")return undefined;
+  const parts=Array.isArray(value)
+    ? value.flatMap((item)=>typeof item==="string"?item.split(","):[item])
+    : typeof value==="string"
+      ? value.split(",")
+      : [value];
+  return [...new Set(parts.map((item)=>typeof item==="string"?item.trim():item).filter((item)=>item!==""))];
+},z.array(z.uuid()).max(100));
+const managerSalesTrackingQuerySchema=z.object({date_from:dateOnlySchema.optional(),date_to:dateOnlySchema.optional(),branch_id:z.uuid().optional(),branch_ids:branchIdsQuerySchema.optional()}).strict();
 function isSalesTrackingPeriodRangeValid(value:{date_from:string;date_to:string}){
   const fromMs=Date.parse(`${value.date_from}T00:00:00Z`),toMs=Date.parse(`${value.date_to}T00:00:00Z`);
   return fromMs<=toMs&&(toMs-fromMs)/86400000<=365;
 }
-const managerSalesTrackingPeriodQuerySchema=z.object({date_from:dateOnlySchema,date_to:dateOnlySchema,branch_id:z.uuid().optional()}).strict().refine(isSalesTrackingPeriodRangeValid);
+const managerSalesTrackingPeriodQuerySchema=z.object({date_from:dateOnlySchema,date_to:dateOnlySchema,branch_id:z.uuid().optional(),branch_ids:branchIdsQuerySchema.optional()}).strict().refine(isSalesTrackingPeriodRangeValid);
 const managerSalesTrackingPeriodEvidenceQuerySchema=z.object({
-  date_from:dateOnlySchema,date_to:dateOnlySchema,branch_id:z.uuid().optional(),
+  date_from:dateOnlySchema,date_to:dateOnlySchema,branch_id:z.uuid().optional(),branch_ids:branchIdsQuerySchema.optional(),
   page_size:z.coerce.number().int().min(1).max(50).default(24),cursor:z.string().min(1).max(1024).optional(),
 }).strict().refine(isSalesTrackingPeriodRangeValid);
 const managerSalesTrackingPeriodEvidenceExportQuerySchema=z.object({
   date_from:dateOnlySchema,
   date_to:dateOnlySchema,
   branch_id:z.uuid().optional(),
+  branch_ids:branchIdsQuerySchema.optional(),
   preflight:z.literal("1").optional(),
 }).strict();
 const managerSalesTrackingPeriodEvidenceRenewalBodySchema=z.object({
-  date_from:dateOnlySchema,date_to:dateOnlySchema,branch_id:z.uuid().optional(),
+  date_from:dateOnlySchema,date_to:dateOnlySchema,branch_id:z.uuid().optional(),branch_ids:z.array(z.uuid()).max(100).optional(),
   attachment_ids:z.array(z.uuid()).min(1).max(50),
 }).strict().superRefine((value,context)=>{
   if(!isSalesTrackingPeriodRangeValid(value))context.addIssue({code:"custom",message:"Invalid date range."});
   if(new Set(value.attachment_ids).size!==value.attachment_ids.length)context.addIssue({code:"custom",message:"Duplicate attachment."});
 });
 const managerSalesTrackingReviewBodySchema=z.object({expected_review_revision:z.number().int().nonnegative(),review_status:z.literal("needs_review")}).strict();
-const managerSalesTrackingMonthlyQuerySchema=z.object({month:monthOnlySchema,branch_id:z.uuid().optional()}).strict();
+const managerSalesTrackingMonthlyQuerySchema=z.object({month:monthOnlySchema,branch_id:z.uuid().optional(),branch_ids:branchIdsQuerySchema.optional()}).strict();
 const managerInventoryMonthSchema=z.string().regex(/^\d{4}-(?:0[1-9]|1[0-2])$/).transform(value=>`${value}-01`);
 const managerInventoryItemsQuerySchema=z.object({month:managerInventoryMonthSchema.optional(),branch_id:z.uuid().optional()}).strict();
 const managerDailyTrackingQuerySchema=z.object({
@@ -11480,8 +11490,9 @@ export function createApp(
     const allowed=await auth.userContext.hasOrganizationManagerAccess(auth.userId,org.data);
     if(context.must_change_password||!allowed)throw new HttpError(403,"forbidden","Access is denied.");
     if(q.data.branch_id&&!(await auth.userContext.validateActiveBranches(org.data,[q.data.branch_id])))throw new HttpError(403,"forbidden","Access is denied.");
+    if(q.data.branch_ids?.length&&!(await auth.userContext.validateActiveBranches(org.data,q.data.branch_ids)))throw new HttpError(403,"forbidden","Access is denied.");
     if(!dependencies.checklistPersistence?.listManagedSalesTrackingReports)throw new HttpError(503,"service_unavailable","The service is unavailable.");
-    const reports=managedSalesTrackingSchema.parse(await dependencies.checklistPersistence.listManagedSalesTrackingReports({actorUserId:auth.userId,organizationId:org.data,dateFrom:q.data.date_from??null,dateTo:q.data.date_to??null,branchId:q.data.branch_id??null}));
+    const reports=managedSalesTrackingSchema.parse(await dependencies.checklistPersistence.listManagedSalesTrackingReports({actorUserId:auth.userId,organizationId:org.data,dateFrom:q.data.date_from??null,dateTo:q.data.date_to??null,branchId:q.data.branch_id??null,...(q.data.branch_ids!==undefined?{branchIds:q.data.branch_ids}:{})}));
     response.setHeader("Cache-Control","private, no-store");
     response.status(200).json(reports);
 	  }catch(error){next(error instanceof HttpError?error:checklistError(error));}});
@@ -11492,8 +11503,9 @@ export function createApp(
     const auth=requireAuthContext(request),context=await loadActiveUser(request),allowed=await auth.userContext.hasOrganizationManagerAccess(auth.userId,org.data);
     if(context.must_change_password||!allowed)throw new HttpError(403,"forbidden","Access is denied.");
     if(query.data.branch_id&&!(await auth.userContext.validateActiveBranches(org.data,[query.data.branch_id])))throw new HttpError(403,"forbidden","Access is denied.");
+    if(query.data.branch_ids?.length&&!(await auth.userContext.validateActiveBranches(org.data,query.data.branch_ids)))throw new HttpError(403,"forbidden","Access is denied.");
     if(!dependencies.checklistPersistence?.getManagedSalesTrackingPeriodSummary)throw new HttpError(503,"service_unavailable","The service is unavailable.");
-    const summary=managementSalesTrackingPeriodSummarySchema.parse(await dependencies.checklistPersistence.getManagedSalesTrackingPeriodSummary({actorUserId:auth.userId,organizationId:org.data,dateFrom:query.data.date_from,dateTo:query.data.date_to,branchId:query.data.branch_id??null}));
+    const summary=managementSalesTrackingPeriodSummarySchema.parse(await dependencies.checklistPersistence.getManagedSalesTrackingPeriodSummary({actorUserId:auth.userId,organizationId:org.data,dateFrom:query.data.date_from,dateTo:query.data.date_to,branchId:query.data.branch_id??null,...(query.data.branch_ids!==undefined?{branchIds:query.data.branch_ids}:{})}));
     if(summary.scope.organization_id!==org.data||summary.scope.branch_id!==(query.data.branch_id??null)||summary.scope.date_from!==query.data.date_from||summary.scope.date_to!==query.data.date_to)throw new Error("sales tracking period scope mismatch");
     response.setHeader("Cache-Control","private, no-store");
     response.status(200).json(summary);
@@ -11600,11 +11612,12 @@ export function createApp(
     const auth=requireAuthContext(request),context=await loadActiveUser(request),allowed=await auth.userContext.hasOrganizationManagerAccess(auth.userId,org.data);
     if(context.must_change_password||!allowed)throw new HttpError(403,"forbidden","Access is denied.");
     if(query.data.branch_id&&!(await auth.userContext.validateActiveBranches(org.data,[query.data.branch_id])))throw new HttpError(403,"forbidden","Access is denied.");
+    if(query.data.branch_ids?.length&&!(await auth.userContext.validateActiveBranches(org.data,query.data.branch_ids)))throw new HttpError(403,"forbidden","Access is denied.");
     const scope={organization_id:org.data,branch_id:query.data.branch_id??null,date_from:query.data.date_from,date_to:query.data.date_to};
     const cursor=query.data.cursor?decodeSalesTrackingPeriodCursor(query.data.cursor,scope):null;
     if(query.data.cursor&&!cursor)throw new HttpError(400,"bad_request","The request is invalid.");
     if(!dependencies.checklistPersistence?.listManagedSalesTrackingPeriodEvidence)throw new HttpError(503,"service_unavailable","The service is unavailable.");
-    const page=managementSalesTrackingEvidencePageSchema.parse(await runWithStorageSignal(requestSignal,()=>dependencies.checklistPersistence!.listManagedSalesTrackingPeriodEvidence!({actorUserId:auth.userId,organizationId:org.data,dateFrom:query.data.date_from,dateTo:query.data.date_to,branchId:query.data.branch_id??null,pageSize:query.data.page_size,cursor})));
+    const page=managementSalesTrackingEvidencePageSchema.parse(await runWithStorageSignal(requestSignal,()=>dependencies.checklistPersistence!.listManagedSalesTrackingPeriodEvidence!({actorUserId:auth.userId,organizationId:org.data,dateFrom:query.data.date_from,dateTo:query.data.date_to,branchId:query.data.branch_id??null,...(query.data.branch_ids!==undefined?{branchIds:query.data.branch_ids}:{}),pageSize:query.data.page_size,cursor})));
     if(page.scope.organization_id!==scope.organization_id||page.scope.branch_id!==scope.branch_id||page.scope.date_from!==scope.date_from||page.scope.date_to!==scope.date_to)throw new Error("sales tracking evidence scope mismatch");
     response.setHeader("Cache-Control","private, no-store");
     response.status(200).json(page);
@@ -11618,8 +11631,9 @@ export function createApp(
     const auth=requireAuthContext(request),context=await loadActiveUser(request),allowed=await auth.userContext.hasOrganizationManagerAccess(auth.userId,org.data);
     if(context.must_change_password||!allowed)throw new HttpError(403,"forbidden","Access is denied.");
     if(body.data.branch_id&&!(await auth.userContext.validateActiveBranches(org.data,[body.data.branch_id])))throw new HttpError(403,"forbidden","Access is denied.");
+    if(body.data.branch_ids?.length&&!(await auth.userContext.validateActiveBranches(org.data,body.data.branch_ids)))throw new HttpError(403,"forbidden","Access is denied.");
     if(!dependencies.checklistPersistence?.renewManagedSalesTrackingPeriodEvidence)throw new HttpError(503,"service_unavailable","The service is unavailable.");
-    const result=managementSalesTrackingEvidenceRenewalSchema.parse(await runWithStorageSignal(requestSignal,()=>dependencies.checklistPersistence!.renewManagedSalesTrackingPeriodEvidence!({actorUserId:auth.userId,organizationId:org.data,dateFrom:body.data.date_from,dateTo:body.data.date_to,branchId:body.data.branch_id??null,attachmentIds:body.data.attachment_ids})));
+    const result=managementSalesTrackingEvidenceRenewalSchema.parse(await runWithStorageSignal(requestSignal,()=>dependencies.checklistPersistence!.renewManagedSalesTrackingPeriodEvidence!({actorUserId:auth.userId,organizationId:org.data,dateFrom:body.data.date_from,dateTo:body.data.date_to,branchId:body.data.branch_id??null,...(body.data.branch_ids!==undefined?{branchIds:body.data.branch_ids}:{}),attachmentIds:body.data.attachment_ids})));
     response.setHeader("Cache-Control","private, no-store");
     response.status(200).json(result);
   }catch(error){next(error instanceof HttpError?error:salesTrackingPeriodError(error));}finally{cleanup();}});
@@ -11650,6 +11664,9 @@ export function createApp(
         throw new HttpError(403,"forbidden","Access is denied.");
       }
       if(query.data.branch_id&&!(await auth.userContext.validateActiveBranches(org.data,[query.data.branch_id]))){
+        throw new HttpError(403,"forbidden","Access is denied.");
+      }
+      if(query.data.branch_ids?.length&&!(await auth.userContext.validateActiveBranches(org.data,query.data.branch_ids))){
         throw new HttpError(403,"forbidden","Access is denied.");
       }
       const persistence=dependencies.checklistPersistence;
@@ -11690,6 +11707,7 @@ export function createApp(
           dateFrom:query.data.date_from,
           dateTo:query.data.date_to,
           branchId:query.data.branch_id??null,
+          ...(query.data.branch_ids!==undefined?{branchIds:query.data.branch_ids}:{}),
           maxPhotos:SALES_TRACKING_PHOTO_EXPORT_MAX_PHOTOS,
           maxBytes:SALES_TRACKING_PHOTO_EXPORT_MAX_BYTES,
         }),
@@ -11789,8 +11807,10 @@ export function createApp(
     const auth=requireAuthContext(request),context=await loadActiveUser(request);
     const allowed=await auth.userContext.hasOrganizationManagerAccess(auth.userId,org.data);
     if(context.must_change_password||!allowed)throw new HttpError(403,"forbidden","Access is denied.");
+    if(q.data.branch_id&&!(await auth.userContext.validateActiveBranches(org.data,[q.data.branch_id])))throw new HttpError(403,"forbidden","Access is denied.");
+    if(q.data.branch_ids?.length&&!(await auth.userContext.validateActiveBranches(org.data,q.data.branch_ids)))throw new HttpError(403,"forbidden","Access is denied.");
     if(!dependencies.checklistPersistence?.getManagedSalesTrackingMonthlySummary)throw new HttpError(503,"service_unavailable","The service is unavailable.");
-    const summary=managementSalesTrackingMonthlySummarySchema.parse(await dependencies.checklistPersistence.getManagedSalesTrackingMonthlySummary({actorUserId:auth.userId,organizationId:org.data,month:q.data.month,branchId:q.data.branch_id??null}));
+    const summary=managementSalesTrackingMonthlySummarySchema.parse(await dependencies.checklistPersistence.getManagedSalesTrackingMonthlySummary({actorUserId:auth.userId,organizationId:org.data,month:q.data.month,branchId:q.data.branch_id??null,...(q.data.branch_ids!==undefined?{branchIds:q.data.branch_ids}:{})}));
     if(summary.scope.organization_id!==org.data||summary.scope.branch_id!==(q.data.branch_id??null)||summary.scope.month!==q.data.month)throw new Error("sales tracking monthly summary scope mismatch");
     response.setHeader("Cache-Control","private, no-store");
     response.status(200).json(summary);
