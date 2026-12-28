@@ -25,7 +25,7 @@ import {
 } from "./dependencies";
 import { errorHandler, HttpError, notFoundHandler } from "./errors";
 import { branchLocalDate, canonicalizeMaintenancePurchasePayload, MAX_MAINTENANCE_ISSUE_PHOTO_BYTES, MAX_MAINTENANCE_ISSUE_PHOTOS, MAX_MAINTENANCE_PURCHASE_PHOTOS, MAX_PURCHASE_INVOICE_BYTES, MAX_PURCHASE_REQUEST_PRODUCT_PHOTO_BYTES, MAX_SUPPLIER_RECEIVING_PHOTO_BYTES, OperationalAccessError, OperationalAttachmentNotFoundError, OperationalConflictError, OperationalDuplicateColdStorageEquipmentCodeError, OperationalDuplicateStaffCodeError, OperationalHygieneSubmittedError, OperationalIdempotencyConflictError, OperationalInputError, OperationalTeamAlreadyAssignedError, OperationalTeamNameConflictError, purchaseInvoiceMime, purchaseRequestProductPhotoMime, supplierReceivingPhotoMime, maintenanceIssuePhotoMime, maintenancePurchaseReceiptMime, SupervisorPromotionConflictDiagnosticError, type MaintenanceIssuesStageTiming, type MaintenanceIssuesTimingDiagnostics } from "./operational";
-import { CatalogMappedIngredientError, ChecklistAccessError, ChecklistAlreadySubmittedError, ChecklistConflictError, ChecklistInputError, ChecklistNotFoundError, ManagementOverviewUnavailableError, MAX_SALES_TRACKING_PHOTO_BYTES, runWithStorageSignal, SalesTrackingOnlineProviderBreakdownRequiredError, type ColdStorageDraftDiagnosticContext, type ColdStorageDraftDiagnosticEvent, type ColdStorageDraftEventSource } from "./checklist-persistence";
+import { CatalogMappedIngredientError, ChecklistAccessError, ChecklistAlreadySubmittedError, ChecklistConflictError, ChecklistInputError, ChecklistNotFoundError, ManagementOverviewUnavailableError, MAX_COLD_STORAGE_PHOTO_BYTES, MAX_SALES_TRACKING_PHOTO_BYTES, runWithStorageSignal, SalesTrackingOnlineProviderBreakdownRequiredError, type ColdStorageDraftDiagnosticContext, type ColdStorageDraftDiagnosticEvent, type ColdStorageDraftEventSource, type ColdStorageSignedAttachment } from "./checklist-persistence";
 import {
   buildSalesTrackingExportZipFilename,
   isSalesTrackingExportDateRangeValid,
@@ -2249,7 +2249,32 @@ const recordKindSchema=z.enum(["submission","derived_missing"]);
 const phase4aListSchema=z.object({reports:z.array(z.object({id:z.uuid(),branch_id:z.uuid(),branch_name:z.string().optional(),branch_code:z.string().optional(),checklist_type:supervisorChecklistTypeSchema,business_date:z.string(),submitted_at:z.string().nullable(),submitted_by:z.string().nullable(),auditor_kind:z.enum(["manual_access_user","organization_manager_pin"]).nullable().optional(),completion:z.number().optional(),issue_count:z.number().int().nonnegative(),status:z.string(),review_status:z.enum(["none","needs_review","reviewed"]).optional(),review_revision:z.number().int().nonnegative().optional(),reviewed_at:z.string().nullable().optional(),reviewed_by_user_id:z.uuid().nullable().optional(),reviewed_by:z.string().nullable().optional(),record_kind:recordKindSchema.optional(),source_submission_id:z.uuid().nullable().optional(),submitted_slots:z.array(coldPersistedSlotSchema).max(48).optional(),...coldStorageMissedMetadataSchema})).max(50),page:z.number().int().positive(),page_size:z.number().int().positive().max(50),total:z.number().int().nonnegative()});
 const oilReportRowSchema=z.object({fryer_id:z.string(),fryer_label:z.string(),fryer_short_label:z.string(),in_use_today:z.boolean(),oil_status:z.enum(["pending","new_oil","filtered_oil"]),opening_temperature_c:z.union([z.number(),z.string()]).nullable().optional(),opening_status:z.enum(["pending","pass","fail"]),opening_note:z.string(),closing_tpm_percent:z.union([z.number(),z.string()]).nullable().optional(),closing_note:z.string(),tpm_classification:z.enum(["good","nearing_end","filtering_required","change_discard"]).nullable().optional()}).strict();
 const oilReportIssueSchema=z.object({id:z.uuid(),section:z.enum(["opening","closing"]),fryer_id:z.string(),fryer_label:z.string(),title:z.string(),remark:z.string(),tpm_status:z.enum(["good","nearing_end","filtering_required","change_discard"]).nullable().optional()}).strict();
-const coldStorageReportRowSchema=z.object({equipment_id:z.string(),equipment_code:z.string().min(1).max(24).nullable().optional(),equipment_name:z.string(),equipment_type:z.enum(["refrigerator","freezer"]),active:z.boolean(),slot:coldPersistedSlotSchema,temperature_c:z.union([z.number(),z.string()]).nullable().optional(),status:z.enum(["pending","pass","fail"]),corrective_action:z.string(),submitted_at:z.string().nullable().optional()}).strict();
+const coldStoragePhotoMetadataSchema=z.object({
+  id:z.uuid(),
+  url:z.url().nullable(),
+  mime_type:z.enum(["image/jpeg","image/png","image/webp"]),
+  size_bytes:z.number().int().positive(),
+  original_filename:z.string(),
+  availability:z.enum(["available","missing_object","signing_unavailable"]),
+}).strict();
+const coldStorageReportRowSchema=z.object({equipment_id:z.string(),equipment_code:z.string().min(1).max(24).nullable().optional(),equipment_name:z.string(),equipment_type:z.enum(["refrigerator","freezer"]),active:z.boolean(),slot:coldPersistedSlotSchema,temperature_c:z.union([z.number(),z.string()]).nullable().optional(),status:z.enum(["pending","pass","fail"]),corrective_action:z.string(),submitted_at:z.string().nullable().optional(),photo:coldStoragePhotoMetadataSchema.nullable().optional()}).strict();
+const coldStoragePhotoPrepareBodySchema=z.object({
+  equipment_id:z.string().trim().min(1).max(80),
+  mime_type:z.enum(["image/jpeg","image/png","image/webp"]),
+  size_bytes:z.number().int().positive().max(MAX_COLD_STORAGE_PHOTO_BYTES),
+  original_filename:z.string().trim().min(1).max(180),
+}).strict();
+const coldStoragePhotoFinalizeBodySchema=z.object({
+  submission_id:z.uuid(),
+  attachment_id:z.uuid(),
+  equipment_id:z.string().trim().min(1).max(80),
+  mime_type:z.enum(["image/jpeg","image/png","image/webp"]),
+  size_bytes:z.number().int().positive().max(MAX_COLD_STORAGE_PHOTO_BYTES),
+  original_filename:z.string().trim().min(1).max(180),
+}).strict();
+const coldStoragePhotoDeleteQuerySchema=z.object({
+  submission_id:z.uuid(),
+}).strict();
 const coldStorageReportIssueSchema=z.object({id:z.uuid(),equipment_id:z.string(),equipment_code:z.string().min(1).max(24).nullable().optional(),equipment_name:z.string(),slot:coldPersistedSlotSchema,temperature_c:z.union([z.number(),z.string()]),title:z.string(),remark:z.string()}).strict();
 const phase4aDetailSchema=z.object({id:z.uuid(),branch_id:z.uuid(),branch_name:z.string(),branch_code:z.string().optional(),business_date:z.string(),checklist_type:supervisorChecklistTypeSchema,definition_id:z.string(),submitted_at:z.string().nullable(),submitted_by:z.string().nullable(),auditor_kind:z.enum(["manual_access_user","organization_manager_pin"]).nullable().optional(),completion:z.number(),issue_count:z.number().int().nonnegative(),status:z.string(),review_status:z.enum(["none","needs_review","reviewed"]).optional(),review_revision:z.number().int().nonnegative().optional(),reviewed_at:z.string().nullable().optional(),reviewed_by_user_id:z.uuid().nullable().optional(),reviewed_by:z.string().nullable().optional(),record_kind:recordKindSchema.optional(),source_submission_id:z.uuid().nullable().optional(),items:z.array(z.object({item_id:z.string(),item_text:z.string(),answer:z.string(),remark:z.string(),follow_up:z.string().optional(),entry_period:salesTrackingPeriodSchema.nullable().optional(),entered_by:z.string().nullable().optional(),entered_at:z.string().nullable().optional(),evidence:phase4aEvidenceMetadataSchema.nullable().optional()})).max(300).optional(),staff:z.array(phase4aStaffSnapshotSchema).max(500).optional(),opening_submitted_at:z.string().nullable().optional(),closing_submitted_at:z.string().nullable().optional(),submitted_slots:z.array(coldPersistedSlotSchema).max(48).optional(),...coldStorageMissedMetadataSchema,rows:z.array(z.union([oilReportRowSchema,coldStorageReportRowSchema])).max(4800).optional(),issues:z.array(z.union([oilReportIssueSchema,coldStorageReportIssueSchema])).max(300).optional()});
 const phase4aIssueListSchema=z.object({issues:z.array(z.object({id:uuidLikeSchema,report_id:uuidLikeSchema.nullable(),branch_id:z.uuid(),branch_name:z.string(),business_date:z.string(),submitted_by:z.string().nullable(),checklist_type:managementIssueChecklistTypeSchema,title:z.string(),description:z.string(),status:z.string(),created_at:z.string(),item_id:z.string().nullable().optional(),item_text:z.string().nullable().optional(),affected_staff_id:z.uuid().nullable().optional(),affected_staff_name:z.string().nullable().optional(),record_kind:recordKindSchema.optional(),source_submission_id:uuidLikeSchema.nullable().optional()})).max(50),page:z.number().int().positive(),page_size:z.number().int().positive().max(50),total:z.number().int().nonnegative()});
@@ -2625,13 +2650,36 @@ function oilReportDetailWithItems(detail:z.infer<typeof phase4aDetailSchema>){
   };
 }
 
-function coldStorageReportDetailWithItems(detail:z.infer<typeof phase4aDetailSchema>){
+function coldStorageReportDetailWithItems(
+  detail:z.infer<typeof phase4aDetailSchema>,
+  attachments: readonly ColdStorageSignedAttachment[] = [],
+){
   if(detail.record_kind==="derived_missing")return detail;
   if(detail.checklist_type!=="cold_storage"||!detail.rows)return detail;
   const rows=detail.rows as z.infer<typeof coldStorageReportRowSchema>[];
+  const photoByKey=new Map<string,ColdStorageSignedAttachment>();
+  for(const att of attachments){
+    photoByKey.set(`${att.equipment_id}::${att.slot}`,att);
+  }
+  const enrichedRows=rows.map((row)=>{
+    const att=photoByKey.get(`${row.equipment_id}::${row.slot}`);
+    if(!att)return row;
+    return {
+      ...row,
+      photo:{
+        id:att.id,
+        url:att.url,
+        mime_type:att.mime_type,
+        size_bytes:att.size_bytes,
+        original_filename:att.original_filename,
+        availability:att.availability,
+      },
+    };
+  });
   return {
     ...detail,
-    items:rows.map((row)=>({
+    rows:enrichedRows,
+    items:enrichedRows.map((row)=>({
       item_id:`${row.equipment_id}-${row.slot}`,
       item_text:[
         coldStorageEquipmentLabel(row),
@@ -11208,6 +11256,62 @@ export function createApp(
     response.setHeader("Cache-Control","private, no-store");response.status(201).json({current});
   }catch(error){next(error instanceof HttpError?error:checklistError(error));}});
 
+  app.get("/api/v1/supervisor/branches/:branchId/checklists/cold_storage/photos",protectedRateLimit,authenticate,async(request,response,next)=>{try{
+    if(!config.coldStoragePhotoEvidenceEnabled)throw new HttpError(503,"service_unavailable","Cold Storage photo evidence is currently disabled.");
+    const branch=branchIdSchema.safeParse(request.params.branchId);
+    if(!branch.success||!emptyQuerySchema.safeParse(request.query).success)throw new HttpError(400,"bad_request","The request is invalid.");
+    const auth=requireAuthContext(request),context=await loadActiveUser(request);
+    if(context.must_change_password||context.managed_organizations.length>0||!dependencies.checklistPersistence?.listColdStorageCurrentPhotos)throw new HttpError(403,"forbidden","Access is denied.");
+    const attachments=await dependencies.checklistPersistence.listColdStorageCurrentPhotos({actorUserId:auth.userId,branchId:branch.data});
+    response.setHeader("Cache-Control","private, no-store");
+    response.status(200).json({attachments});
+  }catch(error){next(error instanceof HttpError?error:checklistError(error));}});
+
+  app.post("/api/v1/supervisor/branches/:branchId/checklists/cold_storage/slots/:slot/photos/prepare",protectedRateLimit,authenticate,async(request,response,next)=>{try{
+    if(!config.coldStoragePhotoEvidenceEnabled)throw new HttpError(503,"service_unavailable","Cold Storage photo evidence is currently disabled.");
+    const branch=branchIdSchema.safeParse(request.params.branchId),slot=coldSlotSchema.safeParse(request.params.slot),body=coldStoragePhotoPrepareBodySchema.safeParse(request.body);
+    if(!branch.success||!slot.success||!body.success||!emptyQuerySchema.safeParse(request.query).success)throw new HttpError(400,"bad_request","The request is invalid.");
+    const auth=requireAuthContext(request),context=await loadActiveUser(request);
+    if(context.must_change_password||context.managed_organizations.length>0||!dependencies.checklistPersistence?.prepareColdStoragePhotoUpload)throw new HttpError(403,"forbidden","Access is denied.");
+    const prepared=await dependencies.checklistPersistence.prepareColdStoragePhotoUpload({actorUserId:auth.userId,branchId:branch.data,slot:slot.data,equipmentId:body.data.equipment_id,mimeType:body.data.mime_type,sizeBytes:body.data.size_bytes,originalFilename:body.data.original_filename});
+    response.setHeader("Cache-Control","private, no-store");
+    response.status(200).json(prepared);
+  }catch(error){next(error instanceof HttpError?error:checklistError(error));}});
+
+  app.post("/api/v1/supervisor/branches/:branchId/checklists/cold_storage/slots/:slot/photos/finalize",protectedRateLimit,authenticate,async(request,response,next)=>{try{
+    if(!config.coldStoragePhotoEvidenceEnabled)throw new HttpError(503,"service_unavailable","Cold Storage photo evidence is currently disabled.");
+    const branch=branchIdSchema.safeParse(request.params.branchId),slot=coldSlotSchema.safeParse(request.params.slot),body=coldStoragePhotoFinalizeBodySchema.safeParse(request.body);
+    if(!branch.success||!slot.success||!body.success||!emptyQuerySchema.safeParse(request.query).success)throw new HttpError(400,"bad_request","The request is invalid.");
+    const auth=requireAuthContext(request),context=await loadActiveUser(request);
+    if(context.must_change_password||context.managed_organizations.length>0||!dependencies.checklistPersistence?.finalizeColdStoragePhotoUpload)throw new HttpError(403,"forbidden","Access is denied.");
+    const result=await dependencies.checklistPersistence.finalizeColdStoragePhotoUpload({actorUserId:auth.userId,branchId:branch.data,submissionId:body.data.submission_id,slot:slot.data,equipmentId:body.data.equipment_id,attachmentId:body.data.attachment_id,mimeType:body.data.mime_type,sizeBytes:body.data.size_bytes,originalFilename:body.data.original_filename});
+    response.setHeader("Cache-Control","private, no-store");
+    response.status(200).json(result);
+  }catch(error){next(error instanceof HttpError?error:checklistError(error));}});
+
+  app.delete("/api/v1/supervisor/branches/:branchId/checklists/cold_storage/slots/:slot/equipment/:equipmentId/photo",protectedRateLimit,authenticate,async(request,response,next)=>{try{
+    if(!config.coldStoragePhotoEvidenceEnabled)throw new HttpError(503,"service_unavailable","Cold Storage photo evidence is currently disabled.");
+    const branch=branchIdSchema.safeParse(request.params.branchId),slot=coldSlotSchema.safeParse(request.params.slot),equipmentId=z.string().trim().min(1).max(80).safeParse(request.params.equipmentId),query=coldStoragePhotoDeleteQuerySchema.safeParse(request.query);
+    if(!branch.success||!slot.success||!equipmentId.success||!query.success)throw new HttpError(400,"bad_request","The request is invalid.");
+    const auth=requireAuthContext(request),context=await loadActiveUser(request);
+    if(context.must_change_password||context.managed_organizations.length>0||!dependencies.checklistPersistence?.removeColdStoragePhoto)throw new HttpError(403,"forbidden","Access is denied.");
+    const result=await dependencies.checklistPersistence.removeColdStoragePhoto({actorUserId:auth.userId,branchId:branch.data,submissionId:query.data.submission_id,slot:slot.data,equipmentId:equipmentId.data});
+    response.setHeader("Cache-Control","private, no-store");
+    response.status(200).json(result);
+  }catch(error){next(error instanceof HttpError?error:checklistError(error));}});
+
+  app.get("/api/v1/supervisor/submissions/:submissionId/cold-storage-photos/:attachmentId/read-url",protectedRateLimit,authenticate,async(request,response,next)=>{try{
+    if(!config.coldStoragePhotoEvidenceEnabled)throw new HttpError(503,"service_unavailable","Cold Storage photo evidence is currently disabled.");
+    const submissionId=z.uuid().safeParse(request.params.submissionId),attachmentId=z.uuid().safeParse(request.params.attachmentId);
+    if(!submissionId.success||!attachmentId.success||!emptyQuerySchema.safeParse(request.query).success)throw new HttpError(400,"bad_request","The request is invalid.");
+    const auth=requireAuthContext(request),context=await loadActiveUser(request);
+    if(context.must_change_password||context.managed_organizations.length>0||!dependencies.checklistPersistence?.createColdStoragePhotoReadUrl)throw new HttpError(403,"forbidden","Access is denied.");
+    const result=await dependencies.checklistPersistence.createColdStoragePhotoReadUrl({actorUserId:auth.userId,attachmentId:attachmentId.data});
+    response.setHeader("Cache-Control","private, no-store");
+    response.setHeader("X-Content-Type-Options","nosniff");
+    response.status(200).json(result);
+  }catch(error){next(error instanceof HttpError?error:checklistError(error));}});
+
   app.get("/api/v1/supervisor/branches/:branchId/checklists/staff_hygiene/teams/:teamId/current-state",protectedRateLimit,authenticate,async(request,response,next)=>{try{
     const branch=branchIdSchema.safeParse(request.params.branchId),team=z.uuid().safeParse(request.params.teamId);
     if(!branch.success||!team.success||!emptyQuerySchema.safeParse(request.query).success)throw new HttpError(400,"bad_request","The request is invalid.");
@@ -11291,7 +11395,11 @@ export function createApp(
         detail=oilReportDetailWithItems(phase4aDetailSchema.parse(await dependencies.checklistPersistence.getOilTrackingReport(auth.userId,id.data)));
       }catch(oilError){
         if(!(oilError instanceof ChecklistAccessError)||!dependencies.checklistPersistence.getColdStorageReport)throw oilError;
-        detail=coldStorageReportDetailWithItems(phase4aDetailSchema.parse(await dependencies.checklistPersistence.getColdStorageReport(auth.userId,id.data)));
+        const rawColdDetail=phase4aDetailSchema.parse(await dependencies.checklistPersistence.getColdStorageReport(auth.userId,id.data));
+        const coldPhotos=config.coldStoragePhotoEvidenceEnabled&&dependencies.checklistPersistence.listColdStorageSubmissionPhotos
+          ? await dependencies.checklistPersistence.listColdStorageSubmissionPhotos({actorUserId:auth.userId,submissionId:id.data})
+          : [];
+        detail=coldStorageReportDetailWithItems(rawColdDetail,coldPhotos);
       }
     }
     response.setHeader("Cache-Control","private, no-store");response.json(phase4aDetailSchema.parse(detail));
@@ -11851,7 +11959,11 @@ export function createApp(
         if(!(oilError instanceof ChecklistAccessError))throw oilError;
         try{
 	        if(!dependencies.checklistPersistence.getManagedColdStorageReport)throw oilError;
-	        detail=coldStorageReportDetailWithItems(phase4aDetailSchema.parse(await dependencies.checklistPersistence.getManagedColdStorageReport(auth.userId,org.data,id.data)));
+	        const rawColdDetail=phase4aDetailSchema.parse(await dependencies.checklistPersistence.getManagedColdStorageReport(auth.userId,org.data,id.data));
+	        const coldPhotos=config.coldStoragePhotoEvidenceEnabled&&dependencies.checklistPersistence.listColdStorageSubmissionPhotos
+	          ? await dependencies.checklistPersistence.listColdStorageSubmissionPhotos({actorUserId:auth.userId,submissionId:id.data,organizationId:org.data})
+	          : [];
+	        detail=coldStorageReportDetailWithItems(rawColdDetail,coldPhotos);
 	      }catch(coldError){
 	          if(!(coldError instanceof ChecklistAccessError))throw coldError;
 	          try{
@@ -11866,6 +11978,18 @@ export function createApp(
 	    }
     response.setHeader("Cache-Control","private, no-store");response.json(phase4aDetailSchema.parse(detail));
   }catch(error){next(error instanceof HttpError?error:checklistError(error));}});
+  app.get("/api/v1/management/organizations/:organizationId/reports/:submissionId/cold-storage-photos/:attachmentId/read-url",protectedRateLimit,authenticate,async(request,response,next)=>{try{
+    if(!config.coldStoragePhotoEvidenceEnabled)throw new HttpError(503,"service_unavailable","Cold Storage photo evidence is currently disabled.");
+    const org=organizationIdSchema.safeParse(request.params.organizationId),submissionId=z.uuid().safeParse(request.params.submissionId),attachmentId=z.uuid().safeParse(request.params.attachmentId);
+    if(!org.success||!submissionId.success||!attachmentId.success||!emptyQuerySchema.safeParse(request.query).success)throw new HttpError(400,"bad_request","The request is invalid.");
+    const auth=requireAuthContext(request),context=await loadActiveUser(request);
+    if(context.must_change_password||!context.managed_organizations.some(x=>x.id===org.data)||!dependencies.checklistPersistence?.createColdStoragePhotoReadUrl)throw new HttpError(403,"forbidden","Access is denied.");
+    const result=await dependencies.checklistPersistence.createColdStoragePhotoReadUrl({actorUserId:auth.userId,attachmentId:attachmentId.data,organizationId:org.data});
+    response.setHeader("Cache-Control","private, no-store");
+    response.setHeader("X-Content-Type-Options","nosniff");
+    response.status(200).json(result);
+  }catch(error){next(error instanceof HttpError?error:checklistError(error));}});
+
   app.get("/api/v1/management/organizations/:organizationId/issues",protectedRateLimit,authenticate,async(request,response,next)=>{try{
     const org=organizationIdSchema.safeParse(request.params.organizationId),q=managerIssueQuerySchema.safeParse(request.query);if(!org.success||!q.success)throw new HttpError(400,"bad_request","The request is invalid.");const auth=requireAuthContext(request),context=await loadActiveUser(request);const allowed=await auth.userContext.hasOrganizationManagerAccess(auth.userId,org.data);if(context.must_change_password||!allowed||!dependencies.checklistPersistence)throw new HttpError(403,"forbidden","Access is denied.");
     const issueArgs={actor_user_id:auth.userId,target_organization_id:org.data,requested_page:q.data.page,requested_page_size:q.data.page_size,date_from:q.data.date_from??null,date_to:q.data.date_to??null,branch_filter:q.data.branch_id??null,supervisor_filter:q.data.supervisor_user_id??null,staff_filter:q.data.staff_id??null,status_filter:q.data.status??null,search_term:q.data.search??null};
