@@ -329,14 +329,14 @@ export type ChecklistPersistence = {
   saveBranchDailyWaste?(input:SaveBranchDailyWasteInput):Promise<unknown>;
   getBranchDailyInventory?(input:GetBranchDailyInventoryInput):Promise<unknown>;
   saveBranchDailyInventory?(input:SaveBranchDailyInventoryInput):Promise<unknown>;
-  listManagedSalesTrackingReports?(input:{actorUserId:string;organizationId:string;dateFrom?:string|null;dateTo?:string|null;branchId?:string|null}):Promise<unknown>;
+  listManagedSalesTrackingReports?(input:{actorUserId:string;organizationId:string;dateFrom?:string|null;dateTo?:string|null;branchId?:string|null;branchIds?:string[]|null}):Promise<unknown>;
   setManagedSalesTrackingReviewStatus?(input:{actorUserId:string;organizationId:string;reportId:string;expectedReviewRevision:number;reviewStatus:"needs_review"}):Promise<unknown>;
   getManagedSalesTrackingAttachments?(input:{actorUserId:string;organizationId:string;reportId:string}):Promise<unknown>;
-  getManagedSalesTrackingMonthlySummary?(input:{actorUserId:string;organizationId:string;month:string;branchId?:string|null}):Promise<unknown>;
-  getManagedSalesTrackingPeriodSummary?(input:{actorUserId:string;organizationId:string;dateFrom:string;dateTo:string;branchId?:string|null}):Promise<ManagementSalesTrackingPeriodSummary>;
-  listManagedSalesTrackingPeriodEvidence?(input:{actorUserId:string;organizationId:string;dateFrom:string;dateTo:string;branchId?:string|null;pageSize:number;cursor:SalesTrackingPeriodCursor|null}):Promise<unknown>;
-  renewManagedSalesTrackingPeriodEvidence?(input:{actorUserId:string;organizationId:string;dateFrom:string;dateTo:string;branchId?:string|null;attachmentIds:string[]}):Promise<unknown>;
-  listManagedSalesTrackingPeriodEvidenceExportMetadata?(input:{actorUserId:string;organizationId:string;dateFrom:string;dateTo:string;branchId?:string|null;maxPhotos?:number;maxBytes?:number}):Promise<SalesTrackingExportMetadataResult>;
+  getManagedSalesTrackingMonthlySummary?(input:{actorUserId:string;organizationId:string;month:string;branchId?:string|null;branchIds?:string[]|null}):Promise<unknown>;
+  getManagedSalesTrackingPeriodSummary?(input:{actorUserId:string;organizationId:string;dateFrom:string;dateTo:string;branchId?:string|null;branchIds?:string[]|null}):Promise<ManagementSalesTrackingPeriodSummary>;
+  listManagedSalesTrackingPeriodEvidence?(input:{actorUserId:string;organizationId:string;dateFrom:string;dateTo:string;branchId?:string|null;branchIds?:string[]|null;pageSize:number;cursor:SalesTrackingPeriodCursor|null}):Promise<unknown>;
+  renewManagedSalesTrackingPeriodEvidence?(input:{actorUserId:string;organizationId:string;dateFrom:string;dateTo:string;branchId?:string|null;branchIds?:string[]|null;attachmentIds:string[]}):Promise<unknown>;
+  listManagedSalesTrackingPeriodEvidenceExportMetadata?(input:{actorUserId:string;organizationId:string;dateFrom:string;dateTo:string;branchId?:string|null;branchIds?:string[]|null;maxPhotos?:number;maxBytes?:number}):Promise<SalesTrackingExportMetadataResult>;
   downloadSalesTrackingEvidenceObject?(storagePath:string,signal?:AbortSignal,maxBytes?:number):Promise<SalesTrackingExportObjectDownloadResult>;
   listManagedDailyInventoryReconciliation?(input:{actorUserId:string;organizationId:string;fromDate:string;toDate:string;branchId?:string|null;inventoryItemId?:string|null;page?:number;pageSize?:number}):Promise<unknown>;
   listManagedDailyInventoryBranchOverview?(input:{actorUserId:string;organizationId:string;businessDate:string;branchId?:string|null;attentionFilter?:string|null}):Promise<unknown>;
@@ -1161,7 +1161,18 @@ export function createChecklistPersistence(
    return{availability:"signing_unavailable" as const,signed_url:null};
   }
  }
- async function authorizeManagedPeriodEvidence(input:{actorUserId:string;organizationId:string;dateFrom:string;dateTo:string;branchId?:string|null;attachmentIds:string[]}){
+ async function authorizeManagedPeriodEvidence(input:{actorUserId:string;organizationId:string;dateFrom:string;dateTo:string;branchId?:string|null;branchIds?:string[]|null;attachmentIds:string[]}){
+  if(input.branchIds){
+   return salesTrackingPeriodRenewalRpc.parse(await rpc("authorize_managed_sales_tracking_evidence_renewal_v2",{
+    actor_user_id:input.actorUserId,
+    target_organization_id:input.organizationId,
+    from_date:input.dateFrom,
+    to_date:input.dateTo,
+    branch_filter:input.branchId??null,
+    branch_ids_filter:input.branchIds,
+    target_attachment_ids:input.attachmentIds,
+   }));
+  }
   return salesTrackingPeriodRenewalRpc.parse(await rpc("authorize_managed_sales_tracking_evidence_renewal",{
    actor_user_id:input.actorUserId,
    target_organization_id:input.organizationId,
@@ -1464,10 +1475,12 @@ export function createChecklistPersistence(
   saveBranchDailyInventory:(input:SaveBranchDailyInventoryInput)=>dailyInventoryRpc("save_branch_daily_inventory",{actor_user_id:input.actorUserId,target_branch_id:input.branchId,target_business_date:input.businessDate,expected_revision:input.expectedRevision,entries:input.entries}),
 	  async listManagedSalesTrackingReports(input){
    const reports=managedSalesTrackingReports.parse(await rpc("list_managed_sales_tracking_reports",{actor_user_id:input.actorUserId,target_organization_id:input.organizationId,from_date:input.dateFrom??null,to_date:input.dateTo??null}));
-   if(!input.branchId)return reports;
+   const allowedIds=input.branchIds?new Set(input.branchIds):null;
+   if(!input.branchId&&!allowedIds)return reports;
+   const matches=(branchId:string)=>(!input.branchId||branchId===input.branchId)&&(!allowedIds||allowedIds.has(branchId));
    return {
-    sales_rows:reports.sales_rows.filter((row)=>row.branch_id===input.branchId),
-    cash_rows:reports.cash_rows.filter((row)=>row.branch_id===input.branchId),
+    sales_rows:reports.sales_rows.filter((row)=>matches(row.branch_id)),
+    cash_rows:reports.cash_rows.filter((row)=>matches(row.branch_id)),
    };
 	  },
 	  async setManagedSalesTrackingReviewStatus(input){
@@ -1478,6 +1491,15 @@ export function createChecklistPersistence(
 	   return{report_id:detail.report_id,attachments:await safeSalesTrackingAttachments(detail.attachments)};
 	  },
   async getManagedSalesTrackingMonthlySummary(input){
+   if(input.branchIds){
+    return managementSalesTrackingMonthlySummarySchema.parse(await rpc("get_managed_sales_tracking_monthly_summary_v2",{
+     actor_user_id:input.actorUserId,
+     target_organization_id:input.organizationId,
+     target_month:`${input.month}-01`,
+     branch_filter:input.branchId??null,
+     branch_ids_filter:input.branchIds,
+    }));
+   }
    return managementSalesTrackingMonthlySummarySchema.parse(await rpc("get_managed_sales_tracking_monthly_summary",{
     actor_user_id:input.actorUserId,
     target_organization_id:input.organizationId,
@@ -1486,6 +1508,16 @@ export function createChecklistPersistence(
    }));
   },
   async getManagedSalesTrackingPeriodSummary(input){
+   if(input.branchIds){
+    return managementSalesTrackingPeriodSummarySchema.parse(await rpc("get_managed_sales_tracking_period_summary_v2",{
+     actor_user_id:input.actorUserId,
+     target_organization_id:input.organizationId,
+     from_date:input.dateFrom,
+     to_date:input.dateTo,
+     branch_filter:input.branchId??null,
+     branch_ids_filter:input.branchIds,
+    }));
+   }
    return managementSalesTrackingPeriodSummarySchema.parse(await rpc("get_managed_sales_tracking_period_summary",{
     actor_user_id:input.actorUserId,
     target_organization_id:input.organizationId,
@@ -1496,20 +1528,36 @@ export function createChecklistPersistence(
   },
   async listManagedSalesTrackingPeriodEvidence(input){
    const cursor=input.cursor;
-   const raw=salesTrackingPeriodEvidenceRpc.parse(await rpc("list_managed_sales_tracking_period_evidence",{
-    actor_user_id:input.actorUserId,
-    target_organization_id:input.organizationId,
-    from_date:input.dateFrom,
-    to_date:input.dateTo,
-    branch_filter:input.branchId??null,
-    requested_limit:input.pageSize+1,
-    cursor_business_date:cursor?.business_date??null,
-    cursor_branch_id:cursor?.item_branch_id??null,
-    cursor_report_id:cursor?.report_id??null,
-    cursor_display_order:cursor?.display_order??null,
-    cursor_attachment_id:cursor?.attachment_id??null,
-    cursor_authority_revision:cursor?.authority_revision??null,
-   }));
+   const raw=salesTrackingPeriodEvidenceRpc.parse(input.branchIds
+    ? await rpc("list_managed_sales_tracking_period_evidence_v2",{
+     actor_user_id:input.actorUserId,
+     target_organization_id:input.organizationId,
+     from_date:input.dateFrom,
+     to_date:input.dateTo,
+     branch_filter:input.branchId??null,
+     branch_ids_filter:input.branchIds,
+     requested_limit:input.pageSize+1,
+     cursor_business_date:cursor?.business_date??null,
+     cursor_branch_id:cursor?.item_branch_id??null,
+     cursor_report_id:cursor?.report_id??null,
+     cursor_display_order:cursor?.display_order??null,
+     cursor_attachment_id:cursor?.attachment_id??null,
+     cursor_authority_revision:cursor?.authority_revision??null,
+    })
+    : await rpc("list_managed_sales_tracking_period_evidence",{
+     actor_user_id:input.actorUserId,
+     target_organization_id:input.organizationId,
+     from_date:input.dateFrom,
+     to_date:input.dateTo,
+     branch_filter:input.branchId??null,
+     requested_limit:input.pageSize+1,
+     cursor_business_date:cursor?.business_date??null,
+     cursor_branch_id:cursor?.item_branch_id??null,
+     cursor_report_id:cursor?.report_id??null,
+     cursor_display_order:cursor?.display_order??null,
+     cursor_attachment_id:cursor?.attachment_id??null,
+     cursor_authority_revision:cursor?.authority_revision??null,
+    }));
    if(cursor&&cursor.authority_revision!==raw.authority_revision){
     throw new ChecklistConflictError("40001");
    }
@@ -1581,20 +1629,36 @@ export function createChecklistPersistence(
    let cursor:{business_date:string;branch_id:string;report_id:string;display_order:number;attachment_id:string;authority_revision:string}|null=null;
 
    for(;;){
-    const raw=salesTrackingPeriodEvidenceRpc.parse(await rpc("list_managed_sales_tracking_period_evidence",{
-     actor_user_id:input.actorUserId,
-     target_organization_id:input.organizationId,
-     from_date:input.dateFrom,
-     to_date:input.dateTo,
-     branch_filter:input.branchId??null,
-     requested_limit:pageSize+1,
-     cursor_business_date:cursor?.business_date??null,
-     cursor_branch_id:cursor?.branch_id??null,
-     cursor_report_id:cursor?.report_id??null,
-     cursor_display_order:cursor?.display_order??null,
-     cursor_attachment_id:cursor?.attachment_id??null,
-     cursor_authority_revision:cursor?.authority_revision??null,
-    }));
+    const raw=salesTrackingPeriodEvidenceRpc.parse(input.branchIds
+     ? await rpc("list_managed_sales_tracking_period_evidence_v2",{
+      actor_user_id:input.actorUserId,
+      target_organization_id:input.organizationId,
+      from_date:input.dateFrom,
+      to_date:input.dateTo,
+      branch_filter:input.branchId??null,
+      branch_ids_filter:input.branchIds,
+      requested_limit:pageSize+1,
+      cursor_business_date:cursor?.business_date??null,
+      cursor_branch_id:cursor?.branch_id??null,
+      cursor_report_id:cursor?.report_id??null,
+      cursor_display_order:cursor?.display_order??null,
+      cursor_attachment_id:cursor?.attachment_id??null,
+      cursor_authority_revision:cursor?.authority_revision??null,
+     })
+     : await rpc("list_managed_sales_tracking_period_evidence",{
+      actor_user_id:input.actorUserId,
+      target_organization_id:input.organizationId,
+      from_date:input.dateFrom,
+      to_date:input.dateTo,
+      branch_filter:input.branchId??null,
+      requested_limit:pageSize+1,
+      cursor_business_date:cursor?.business_date??null,
+      cursor_branch_id:cursor?.branch_id??null,
+      cursor_report_id:cursor?.report_id??null,
+      cursor_display_order:cursor?.display_order??null,
+      cursor_attachment_id:cursor?.attachment_id??null,
+      cursor_authority_revision:cursor?.authority_revision??null,
+     }));
 
     if(authorityRevision===null){
      authorityRevision=raw.authority_revision;
