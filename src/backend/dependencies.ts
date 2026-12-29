@@ -25,6 +25,7 @@ import {
 import { createOperationalAdmin, type OperationalAdmin } from "./operational";
 import { createChecklistPersistence, type ChecklistPersistence } from "./checklist-persistence";
 import { createEvidenceService, type EvidenceService } from "./evidence";
+import { createCashDepositService, type CashDepositService } from "./cash-deposit";
 import { createBrandingService, type BrandingService } from "./branding";
 import { createMaintenancePushService, type MaintenancePushService } from "./maintenance-push";
 import { createTrainingMediaService, type TrainingMediaService } from "./training-media";
@@ -97,6 +98,7 @@ export type BackendDependencies = {
   operationalAdmin?: OperationalAdmin;
   checklistPersistence?: ChecklistPersistence;
   evidenceService?: EvidenceService;
+  cashDepositService?: CashDepositService;
   brandingService?: BrandingService;
   maintenancePush?: MaintenancePushService;
   trainingMediaService?: TrainingMediaService;
@@ -202,6 +204,7 @@ export function createDefaultDependencies(
     checklistPersistence,
     dailyBusinessReportService: createDailyBusinessReportService(config.supabase.url, config.supabase.secretKey, checklistPersistence),
     evidenceService: createEvidenceService(config.supabase.url, config.supabase.secretKey),
+    cashDepositService: config.cashDepositEnabled ? createCashDepositService(config.supabase.url, config.supabase.secretKey) : undefined,
     brandingService: createBrandingService(config.supabase.url, config.supabase.secretKey),
     maintenancePush: createMaintenancePushService(config),
     trainingMediaService: createTrainingMediaService(config.supabase.url, config.supabase.secretKey),
