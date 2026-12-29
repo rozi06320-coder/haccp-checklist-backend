@@ -20,6 +20,38 @@ export const cashDepositSubmissionSchema = z.discriminatedUnion("idempotent_repl
 const historyItem = z.object({ batch_id: uuid, branch_id: uuid, sales_date_from: date, sales_date_to: date, actual_deposit_date: date, submitted_at: z.iso.datetime({ offset: true }), deposited_sar: decimal, current_actual_cash_sar: decimal.nullable(), source_snapshot_sar: decimal, discrepancy_sar: decimal.nullable(), outstanding_sar: decimal, excess_sar: decimal, evidence_id: uuid.nullable() }).strict();
 export const cashDepositHistorySchema = z.object({ total_count: count, items: z.array(historyItem).max(100) }).strict();
 export const cashDepositMonthlySchema = z.object({ month: date, required_sar: decimal, deposited_sar: decimal, outstanding_sar: decimal, excess_sar: decimal, discrepancy_sar: decimal, submitted_sales_dates: count, transaction_date_deposited_sar: decimal, transaction_count: count }).strict();
+const dateRangeObligationItem = z.object({
+  case_id: uuid,
+  branch_id: uuid,
+  branch_name: z.string(),
+  branch_active: z.boolean(),
+  business_date: date,
+  actual_cash_sar: decimal.nullable(),
+  deposited_sar: decimal,
+  outstanding_sar: decimal,
+  excess_sar: decimal,
+  discrepancy_sar: decimal,
+  deposit_status: z.enum(["unpaid", "zero_cash", "deposited", "under_deposited", "over_deposited", "source_unavailable"]),
+  batch_id: uuid.nullable(),
+  actual_deposit_date: date.nullable(),
+  submitted_at: z.iso.datetime({ offset: true }).nullable(),
+}).strict();
+export const cashDepositDateRangeReportSchema = z.object({
+  date_from: date,
+  date_to: date,
+  required_sar: decimal,
+  deposited_sar: decimal,
+  outstanding_sar: decimal,
+  excess_sar: decimal,
+  discrepancy_sar: decimal,
+  submitted_sales_dates: count,
+  unpaid_sales_dates: count,
+  discrepancy_sales_dates: count,
+  transaction_date_deposited_sar: decimal,
+  transaction_count: count,
+  total_count: count,
+  items: z.array(dateRangeObligationItem).max(500),
+}).strict();
 const evidenceSchema = z.object({ bucket_id: z.literal(CASH_DEPOSIT_BUCKET), storage_path: z.string().regex(/^[0-9a-f-]+\/[0-9a-f-]+\/cash-deposits\/[0-9a-f-]+\/[0-9a-f-]+\.(?:jpg|png|webp)$/), mime_type: mime, size_bytes: count, original_filename: z.string().min(1).max(180) }).strict();
 
 export class CashDepositAccessError extends Error {}
@@ -187,6 +219,18 @@ export function createCashDepositServiceFromClients(client: RpcClient, storage: 
     },
     async managerMonthly(input: { actorUserId: string; organizationId: string; branchId: string | null; month: string }) {
       return validated(cashDepositMonthlySchema, await rpc("get_managed_cash_deposit_monthly_summary", { actor_user_id: input.actorUserId, target_organization_id: input.organizationId, target_month: input.month, branch_filter: input.branchId }));
+    },
+    async managerDateRangeReport(input: { actorUserId: string; organizationId: string; branchId: string | null; from: string; to: string; status: "all" | "unpaid" | "deposited" | "discrepancy"; limit: number; offset: number }) {
+      return validated(cashDepositDateRangeReportSchema, await rpc("get_managed_cash_deposit_date_range_report", {
+        actor_user_id: input.actorUserId,
+        target_organization_id: input.organizationId,
+        date_from: input.from,
+        date_to: input.to,
+        branch_filter: input.branchId,
+        status_filter: input.status,
+        page_limit: input.limit,
+        page_offset: input.offset,
+      }));
     },
     async signedEvidence(actorUserId: string, batchId: string, scope?: { branchId?: string; organizationId?: string }) {
       const evidence = validated(evidenceSchema, await rpc("get_cash_deposit_evidence", { actor_user_id: actorUserId, target_batch_id: batchId }));

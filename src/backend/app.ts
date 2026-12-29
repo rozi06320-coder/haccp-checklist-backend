@@ -2079,6 +2079,17 @@ const cashDepositRangeQuerySchema=z.object({from_date:dateOnlySchema,to_date:dat
 const cashDepositHistoryQuerySchema=cashDepositRangeQuerySchema.extend({limit:z.coerce.number().int().min(1).max(100).default(50),offset:z.coerce.number().int().min(0).max(10000).default(0)}).strict();
 const cashDepositManagerHistoryQuerySchema=cashDepositHistoryQuerySchema.extend({branch_id:z.uuid().optional()}).strict();
 const cashDepositMonthQuerySchema=z.object({month:dateOnlySchema,branch_id:z.uuid().optional()}).strict();
+const cashDepositManagerDateRangeQuerySchema=z.object({
+  from_date:dateOnlySchema,
+  to_date:dateOnlySchema,
+  branch_id:z.uuid().optional(),
+  status:z.enum(["all","unpaid","deposited","discrepancy"]).default("all"),
+  limit:z.coerce.number().int().min(1).max(500).default(50),
+  offset:z.coerce.number().int().min(0).max(50000).default(0),
+}).strict().refine((value)=>{
+  const diffDays=(Date.parse(`${value.to_date}T00:00:00Z`)-Date.parse(`${value.from_date}T00:00:00Z`))/86_400_000;
+  return diffDays>=0&&diffDays<=366;
+});
 const cashDepositSubmissionHeadersSchema=z.object({from:dateOnlySchema,to:dateOnlySchema,actualDate:dateOnlySchema,previewToken:z.string().regex(/^[0-9a-f]{32}$/),idempotencyKey:z.uuid(),mime:z.enum(["image/jpeg","image/png","image/webp"]),filename:z.string().min(1).max(180)}).strict();
 function validCashDepositRange(from:string,to:string){const days=(Date.parse(`${to}T00:00:00Z`)-Date.parse(`${from}T00:00:00Z`))/86_400_000;return Number.isInteger(days)&&days>=0&&days<=30;}
 function cashDepositHttpError(error:unknown){
@@ -12242,6 +12253,22 @@ export function createApp(
     if(!org.success||!query.success)throw new HttpError(400,"bad_request","The request is invalid.");
     const auth=await cashDepositManager(request,org.data);
     const result=await dependencies.cashDepositService!.managerMonthly({actorUserId:auth.userId,organizationId:org.data,branchId:query.data.branch_id??null,month:query.data.month});
+    response.setHeader("Cache-Control","private, no-store");response.status(200).json(result);
+  }catch(error){next(error instanceof HttpError?error:cashDepositHttpError(error));}});
+  app.get("/api/v1/management/organizations/:organizationId/cash-deposits/date-range-report",protectedRateLimit,authenticate,cashDepositGate,async(request,response,next)=>{try{
+    const org=z.uuid().safeParse(request.params.organizationId),query=cashDepositManagerDateRangeQuerySchema.safeParse(request.query);
+    if(!org.success||!query.success)throw new HttpError(400,"bad_request","The request is invalid.");
+    const auth=await cashDepositManager(request,org.data);
+    const result=await dependencies.cashDepositService!.managerDateRangeReport({
+      actorUserId:auth.userId,
+      organizationId:org.data,
+      branchId:query.data.branch_id??null,
+      from:query.data.from_date,
+      to:query.data.to_date,
+      status:query.data.status,
+      limit:query.data.limit,
+      offset:query.data.offset,
+    });
     response.setHeader("Cache-Control","private, no-store");response.status(200).json(result);
   }catch(error){next(error instanceof HttpError?error:cashDepositHttpError(error));}});
   const signedCashDepositEvidence=async(request:Request,response:Response,next:NextFunction,scope:"supervisor"|"manager")=>{try{
