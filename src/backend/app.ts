@@ -37,6 +37,7 @@ import {
   streamSalesTrackingPhotoZip,
 } from "./sales-tracking-photo-export";
 import { evidenceMimeSchema, EvidenceAccessError, EvidenceConflictError, EvidenceInputError, EvidenceUnavailableError, MAX_EVIDENCE_BYTES } from "./evidence";
+import { CashDepositAccessError, CashDepositConflictError, CashDepositInputError, CashDepositUnavailableError, MAX_CASH_DEPOSIT_PHOTO_BYTES } from "./cash-deposit";
 import { BrandingAccessError, BrandingInputError, BrandingUnavailableError, MAX_BRANDING_BYTES } from "./branding";
 import { MaintenancePushAccessError, MaintenancePushConflictError, MaintenancePushInputError, MaintenancePushUnavailableError } from "./maintenance-push";
 import { MAX_TRAINING_MEDIA_SOURCE_BYTES, TrainingMediaAccessError, TrainingMediaConflictError, TrainingMediaInputError, TrainingMediaNotFoundError, TrainingMediaUnavailableError, trainingMediaMetadataSchema } from "./training-media";
@@ -2074,6 +2075,19 @@ const dailyInventoryRangeResponseSchema=z.object({
   reports:z.array(dailyInventoryRangeReportItemResponseSchema),
 }).strict();
 const idempotencySchema=z.uuid();
+const cashDepositRangeQuerySchema=z.object({from_date:dateOnlySchema,to_date:dateOnlySchema}).strict();
+const cashDepositHistoryQuerySchema=cashDepositRangeQuerySchema.extend({limit:z.coerce.number().int().min(1).max(100).default(50),offset:z.coerce.number().int().min(0).max(10000).default(0)}).strict();
+const cashDepositManagerHistoryQuerySchema=cashDepositHistoryQuerySchema.extend({branch_id:z.uuid().optional()}).strict();
+const cashDepositMonthQuerySchema=z.object({month:dateOnlySchema,branch_id:z.uuid().optional()}).strict();
+const cashDepositSubmissionHeadersSchema=z.object({from:dateOnlySchema,to:dateOnlySchema,actualDate:dateOnlySchema,previewToken:z.string().regex(/^[0-9a-f]{32}$/),idempotencyKey:z.uuid(),mime:z.enum(["image/jpeg","image/png","image/webp"]),filename:z.string().min(1).max(180)}).strict();
+function validCashDepositRange(from:string,to:string){const days=(Date.parse(`${to}T00:00:00Z`)-Date.parse(`${from}T00:00:00Z`))/86_400_000;return Number.isInteger(days)&&days>=0&&days<=30;}
+function cashDepositHttpError(error:unknown){
+ if(error instanceof CashDepositAccessError)return new HttpError(403,"forbidden","Access is denied.");
+ if(error instanceof CashDepositConflictError)return new HttpError(409,"conflict","Cash deposit changed or already exists. Refresh and try again.");
+ if(error instanceof CashDepositInputError)return new HttpError(422,"unprocessable_entity","The cash deposit request is invalid.");
+ if(error instanceof CashDepositUnavailableError)return new HttpError(503,"service_unavailable","Cash deposits are temporarily unavailable.");
+ return new HttpError(503,"service_unavailable","Cash deposits are temporarily unavailable.");
+}
 const uuidLikeSchema=z.string().regex(/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/);
 const pageQuerySchema=z.object({page:z.coerce.number().int().min(1).max(1000000).default(1),page_size:z.coerce.number().int().min(1).max(50).default(20),checklist_type:supervisorChecklistTypeSchema.optional()}).strict();
 const managerReportQuerySchema=z.object({page:z.coerce.number().int().min(1).default(1),page_size:z.coerce.number().int().min(1).max(50).default(20),date_from:dateOnlySchema.optional(),date_to:dateOnlySchema.optional(),branch_id:z.uuid().optional(),supervisor_user_id:z.uuid().optional(),checklist_type:managementReportChecklistTypeSchema.optional(),status:z.enum(["compliant","issues_found","in_progress","not_checked"]).optional(),search:z.string().trim().max(120).optional()}).strict();
@@ -3579,6 +3593,7 @@ export function createApp(
   });
   const evidenceRawBody=express.raw({type:()=>true,limit:MAX_EVIDENCE_BYTES});
   const salesTrackingPhotoRawBody=express.raw({type:()=>true,limit:MAX_SALES_TRACKING_PHOTO_BYTES});
+  const cashDepositPhotoRawBody=express.raw({type:()=>true,limit:MAX_CASH_DEPOSIT_PHOTO_BYTES});
   const brandingRawBody=express.raw({type:()=>true,limit:MAX_BRANDING_BYTES});
   const trainingMediaRawBody=express.raw({type:()=>true,limit:MAX_TRAINING_MEDIA_SOURCE_BYTES});
   const purchaseInvoiceRawBody=express.raw({type:()=>true,limit:MAX_PURCHASE_INVOICE_BYTES});
@@ -12167,6 +12182,81 @@ export function createApp(
       response.status(200).json({ question });
     } catch (error) { next(error instanceof HttpError ? error : trainingQuestionAuthoringError(error)); }
   });
+
+  const cashDepositGate=(_request:Request,_response:Response,next:NextFunction)=>{
+    if(!config.cashDepositEnabled||!dependencies.cashDepositService)return next(new HttpError(503,"service_unavailable","Cash deposits are temporarily unavailable."));
+    next();
+  };
+  const cashDepositSupervisor=async(request:Request,branchId:string)=>{
+    const context=await loadActiveUser(request);
+    if(context.must_change_password||context.managed_organizations.length>0||
+      !context.branches.some(branch=>branch.id===branchId&&branch.role==="branch_manager"))
+      throw new HttpError(403,"forbidden","Access is denied.");
+    return requireAuthContext(request);
+  };
+  const cashDepositManager=async(request:Request,organizationId:string)=>{
+    const auth=requireAuthContext(request),context=await loadActiveUser(request);
+    if(context.must_change_password||!(await auth.userContext.hasOrganizationManagerAccess(auth.userId,organizationId)))
+      throw new HttpError(403,"forbidden","Access is denied.");
+    return auth;
+  };
+  app.get("/api/v1/supervisor/branches/:branchId/cash-deposits/preview",protectedRateLimit,authenticate,cashDepositGate,async(request,response,next)=>{try{
+    const branch=z.uuid().safeParse(request.params.branchId),query=cashDepositRangeQuerySchema.safeParse(request.query);
+    if(!branch.success||!query.success||!validCashDepositRange(query.data.from_date,query.data.to_date))throw new HttpError(400,"bad_request","The request is invalid.");
+    const auth=await cashDepositSupervisor(request,branch.data);
+    const result=await dependencies.cashDepositService!.preview({actorUserId:auth.userId,branchId:branch.data,from:query.data.from_date,to:query.data.to_date});
+    response.setHeader("Cache-Control","private, no-store");response.status(200).json(result);
+  }catch(error){next(error instanceof HttpError?error:cashDepositHttpError(error));}});
+  app.post("/api/v1/supervisor/branches/:branchId/cash-deposits",protectedRateLimit,authenticate,cashDepositGate,cashDepositPhotoRawBody,async(request,response,next)=>{try{
+    const branch=z.uuid().safeParse(request.params.branchId);
+    const headers=cashDepositSubmissionHeadersSchema.safeParse({from:request.header("x-sales-date-from"),to:request.header("x-sales-date-to"),actualDate:request.header("x-actual-deposit-date"),previewToken:request.header("x-preview-token"),idempotencyKey:request.header("Idempotency-Key"),mime:String(request.header("content-type")??"").split(";")[0]?.trim().toLowerCase(),filename:decodeUploadFilename(request.header("x-upload-filename"))});
+    if(!branch.success||!headers.success||!validCashDepositRange(headers.data.from,headers.data.to)||!Buffer.isBuffer(request.body)||!emptyQuerySchema.safeParse(request.query).success)throw new HttpError(400,"bad_request","The request is invalid.");
+    if(request.body.length===0||request.body.length>MAX_CASH_DEPOSIT_PHOTO_BYTES)throw new HttpError(413,"payload_too_large","Image must be 5 MB or smaller.");
+    const auth=await cashDepositSupervisor(request,branch.data);
+    const result=await dependencies.cashDepositService!.submit({actorUserId:auth.userId,branchId:branch.data,from:headers.data.from,to:headers.data.to,actualDepositDate:headers.data.actualDate,previewToken:headers.data.previewToken,idempotencyKey:headers.data.idempotencyKey,bytes:request.body,declaredMime:headers.data.mime,originalFilename:headers.data.filename});
+    response.setHeader("Cache-Control","private, no-store");response.status(result.idempotent_replay?200:201).json(result);
+  }catch(error){next(error instanceof HttpError?error:cashDepositHttpError(error));}});
+  app.get("/api/v1/supervisor/branches/:branchId/cash-deposits",protectedRateLimit,authenticate,cashDepositGate,async(request,response,next)=>{try{
+    const branch=z.uuid().safeParse(request.params.branchId),query=cashDepositHistoryQuerySchema.safeParse(request.query);
+    if(!branch.success||!query.success)throw new HttpError(400,"bad_request","The request is invalid.");
+    const auth=await cashDepositSupervisor(request,branch.data);
+    const result=await dependencies.cashDepositService!.supervisorHistory({actorUserId:auth.userId,branchId:branch.data,from:query.data.from_date,to:query.data.to_date,limit:query.data.limit,offset:query.data.offset});
+    response.setHeader("Cache-Control","private, no-store");response.status(200).json(result);
+  }catch(error){next(error instanceof HttpError?error:cashDepositHttpError(error));}});
+  app.get("/api/v1/supervisor/branches/:branchId/cash-deposits/monthly-summary",protectedRateLimit,authenticate,cashDepositGate,async(request,response,next)=>{try{
+    const branch=z.uuid().safeParse(request.params.branchId),query=z.object({month:dateOnlySchema}).strict().safeParse(request.query);
+    if(!branch.success||!query.success)throw new HttpError(400,"bad_request","The request is invalid.");
+    const auth=await cashDepositSupervisor(request,branch.data);
+    const result=await dependencies.cashDepositService!.supervisorMonthly({actorUserId:auth.userId,branchId:branch.data,month:query.data.month});
+    response.setHeader("Cache-Control","private, no-store");response.status(200).json(result);
+  }catch(error){next(error instanceof HttpError?error:cashDepositHttpError(error));}});
+  app.get("/api/v1/management/organizations/:organizationId/cash-deposits",protectedRateLimit,authenticate,cashDepositGate,async(request,response,next)=>{try{
+    const org=z.uuid().safeParse(request.params.organizationId),query=cashDepositManagerHistoryQuerySchema.safeParse(request.query);
+    if(!org.success||!query.success)throw new HttpError(400,"bad_request","The request is invalid.");
+    const auth=await cashDepositManager(request,org.data);
+    const result=await dependencies.cashDepositService!.managerHistory({actorUserId:auth.userId,organizationId:org.data,branchId:query.data.branch_id??null,from:query.data.from_date,to:query.data.to_date,limit:query.data.limit,offset:query.data.offset});
+    response.setHeader("Cache-Control","private, no-store");response.status(200).json(result);
+  }catch(error){next(error instanceof HttpError?error:cashDepositHttpError(error));}});
+  app.get("/api/v1/management/organizations/:organizationId/cash-deposits/monthly-summary",protectedRateLimit,authenticate,cashDepositGate,async(request,response,next)=>{try{
+    const org=z.uuid().safeParse(request.params.organizationId),query=cashDepositMonthQuerySchema.safeParse(request.query);
+    if(!org.success||!query.success)throw new HttpError(400,"bad_request","The request is invalid.");
+    const auth=await cashDepositManager(request,org.data);
+    const result=await dependencies.cashDepositService!.managerMonthly({actorUserId:auth.userId,organizationId:org.data,branchId:query.data.branch_id??null,month:query.data.month});
+    response.setHeader("Cache-Control","private, no-store");response.status(200).json(result);
+  }catch(error){next(error instanceof HttpError?error:cashDepositHttpError(error));}});
+  const signedCashDepositEvidence=async(request:Request,response:Response,next:NextFunction,scope:"supervisor"|"manager")=>{try{
+    const batch=z.uuid().safeParse(request.params.batchId);
+    if(!batch.success||!emptyQuerySchema.safeParse(request.query).success)throw new HttpError(400,"bad_request","The request is invalid.");
+    const scopeId=z.uuid().safeParse(scope==="supervisor"?request.params.branchId:request.params.organizationId);
+    if(!scopeId.success)throw new HttpError(400,"bad_request","The request is invalid.");
+    const auth=scope==="supervisor"
+      ?await cashDepositSupervisor(request,scopeId.data)
+      :await cashDepositManager(request,scopeId.data);
+    const result=await dependencies.cashDepositService!.signedEvidence(auth.userId,batch.data,scope==="supervisor"?{branchId:scopeId.data}:{organizationId:scopeId.data});
+    response.setHeader("Cache-Control","private, no-store");response.status(200).json(result);
+  }catch(error){next(error instanceof HttpError?error:cashDepositHttpError(error));}};
+  app.get("/api/v1/supervisor/branches/:branchId/cash-deposits/:batchId/evidence",protectedRateLimit,authenticate,cashDepositGate,(request,response,next)=>{void signedCashDepositEvidence(request,response,next,"supervisor");});
+  app.get("/api/v1/management/organizations/:organizationId/cash-deposits/:batchId/evidence",protectedRateLimit,authenticate,cashDepositGate,(request,response,next)=>{void signedCashDepositEvidence(request,response,next,"manager");});
 
   app.use(notFoundHandler);
   app.use(errorHandler);
