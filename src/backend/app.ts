@@ -38,6 +38,7 @@ import {
 } from "./sales-tracking-photo-export";
 import { evidenceMimeSchema, EvidenceAccessError, EvidenceConflictError, EvidenceInputError, EvidenceUnavailableError, MAX_EVIDENCE_BYTES } from "./evidence";
 import { CashDepositAccessError, CashDepositConflictError, CashDepositInputError, CashDepositUnavailableError, MAX_CASH_DEPOSIT_PHOTO_BYTES } from "./cash-deposit";
+import { BranchGoogleMailError } from "./branch-google-mail";
 import { BrandingAccessError, BrandingInputError, BrandingUnavailableError, MAX_BRANDING_BYTES } from "./branding";
 import { MaintenancePushAccessError, MaintenancePushConflictError, MaintenancePushInputError, MaintenancePushUnavailableError } from "./maintenance-push";
 import { MAX_TRAINING_MEDIA_SOURCE_BYTES, TrainingMediaAccessError, TrainingMediaConflictError, TrainingMediaInputError, TrainingMediaNotFoundError, TrainingMediaUnavailableError, trainingMediaMetadataSchema } from "./training-media";
@@ -12284,6 +12285,88 @@ export function createApp(
   }catch(error){next(error instanceof HttpError?error:cashDepositHttpError(error));}};
   app.get("/api/v1/supervisor/branches/:branchId/cash-deposits/:batchId/evidence",protectedRateLimit,authenticate,cashDepositGate,(request,response,next)=>{void signedCashDepositEvidence(request,response,next,"supervisor");});
   app.get("/api/v1/management/organizations/:organizationId/cash-deposits/:batchId/evidence",protectedRateLimit,authenticate,cashDepositGate,(request,response,next)=>{void signedCashDepositEvidence(request,response,next,"manager");});
+
+  const branchGoogleGate=(_request:Request,_response:Response,next:NextFunction)=>{
+    if(!config.branchGoogleWorkspaceEnabled||!dependencies.branchGoogleMailService)return next(new HttpError(503,"service_unavailable","Branch Gmail is temporarily unavailable."));
+    next();
+  };
+  const branchGoogleHttpError=(error:unknown)=>{
+    if(error instanceof BranchGoogleMailError){
+      const code=error.status===400?"bad_request":error.status===404?"not_found":error.status===409?"conflict":"service_unavailable";
+      return new HttpError(error.status,code,error.message);
+    }
+    return new HttpError(503,"service_unavailable","Branch Gmail is temporarily unavailable.");
+  };
+  const branchMailListQuerySchema=z.object({
+    folder:z.enum(["INBOX","SENT"]).default("INBOX"),
+    q:z.string().trim().max(200).optional(),
+    page_token:z.string().trim().max(256).optional(),
+  }).strict();
+  const branchMailSendBodySchema=z.object({
+    to:z.string().trim().min(3).max(500),
+    cc:z.string().trim().max(500).optional(),
+    subject:z.string().trim().min(1).max(200),
+    body:z.string().min(1).max(20_000),
+    thread_id:z.string().trim().max(128).optional(),
+    in_reply_to:z.string().trim().max(256).optional(),
+  }).strict();
+
+  app.get("/api/v1/google/oauth/callback",branchGoogleGate,async(request,response,next)=>{try{
+    const code=typeof request.query.code==="string"?request.query.code:undefined;
+    const state=typeof request.query.state==="string"?request.query.state:undefined;
+    const errorParam=typeof request.query.error==="string"?request.query.error:undefined;
+    const result=await dependencies.branchGoogleMailService!.handleOAuthCallback({code,state,error:errorParam});
+    response.setHeader("Cache-Control","private, no-store");
+    response.redirect(302,result.redirectUrl);
+  }catch(error){next(error instanceof HttpError?error:branchGoogleHttpError(error));}});
+
+  app.post("/api/v1/supervisor/branches/:branchId/google/connect-url",protectedRateLimit,authenticate,branchGoogleGate,async(request,response,next)=>{try{
+    const branch=z.uuid().safeParse(request.params.branchId);
+    if(!branch.success)throw new HttpError(400,"bad_request","The request is invalid.");
+    const auth=await cashDepositSupervisor(request,branch.data);
+    const result=await dependencies.branchGoogleMailService!.createConnectUrl({branchId:branch.data,actorUserId:auth.userId});
+    response.setHeader("Cache-Control","private, no-store");response.status(200).json(result);
+  }catch(error){next(error instanceof HttpError?error:branchGoogleHttpError(error));}});
+
+  app.get("/api/v1/supervisor/branches/:branchId/google/status",protectedRateLimit,authenticate,branchGoogleGate,async(request,response,next)=>{try{
+    const branch=z.uuid().safeParse(request.params.branchId);
+    if(!branch.success)throw new HttpError(400,"bad_request","The request is invalid.");
+    await cashDepositSupervisor(request,branch.data);
+    const result=await dependencies.branchGoogleMailService!.getStatus(branch.data);
+    response.setHeader("Cache-Control","private, no-store");response.status(200).json(result);
+  }catch(error){next(error instanceof HttpError?error:branchGoogleHttpError(error));}});
+
+  app.delete("/api/v1/supervisor/branches/:branchId/google/disconnect",protectedRateLimit,authenticate,branchGoogleGate,async(request,response,next)=>{try{
+    const branch=z.uuid().safeParse(request.params.branchId);
+    if(!branch.success)throw new HttpError(400,"bad_request","The request is invalid.");
+    await cashDepositSupervisor(request,branch.data);
+    const result=await dependencies.branchGoogleMailService!.disconnect(branch.data);
+    response.setHeader("Cache-Control","private, no-store");response.status(200).json(result);
+  }catch(error){next(error instanceof HttpError?error:branchGoogleHttpError(error));}});
+
+  app.get("/api/v1/supervisor/branches/:branchId/mail/messages",protectedRateLimit,authenticate,branchGoogleGate,async(request,response,next)=>{try{
+    const branch=z.uuid().safeParse(request.params.branchId),query=branchMailListQuerySchema.safeParse(request.query);
+    if(!branch.success||!query.success)throw new HttpError(400,"bad_request","The request is invalid.");
+    await cashDepositSupervisor(request,branch.data);
+    const result=await dependencies.branchGoogleMailService!.listMessages({branchId:branch.data,folder:query.data.folder,q:query.data.q,pageToken:query.data.page_token});
+    response.setHeader("Cache-Control","private, no-store");response.status(200).json(result);
+  }catch(error){next(error instanceof HttpError?error:branchGoogleHttpError(error));}});
+
+  app.get("/api/v1/supervisor/branches/:branchId/mail/messages/:messageId",protectedRateLimit,authenticate,branchGoogleGate,async(request,response,next)=>{try{
+    const branch=z.uuid().safeParse(request.params.branchId),messageId=z.string().regex(/^[A-Za-z0-9_-]{4,128}$/).safeParse(request.params.messageId);
+    if(!branch.success||!messageId.success)throw new HttpError(400,"bad_request","The request is invalid.");
+    await cashDepositSupervisor(request,branch.data);
+    const result=await dependencies.branchGoogleMailService!.getMessage({branchId:branch.data,messageId:messageId.data});
+    response.setHeader("Cache-Control","private, no-store");response.status(200).json(result);
+  }catch(error){next(error instanceof HttpError?error:branchGoogleHttpError(error));}});
+
+  app.post("/api/v1/supervisor/branches/:branchId/mail/send",protectedRateLimit,authenticate,branchGoogleGate,async(request,response,next)=>{try{
+    const branch=z.uuid().safeParse(request.params.branchId),body=branchMailSendBodySchema.safeParse(request.body);
+    if(!branch.success||!body.success)throw new HttpError(400,"bad_request","The request is invalid.");
+    await cashDepositSupervisor(request,branch.data);
+    const result=await dependencies.branchGoogleMailService!.sendMessage({branchId:branch.data,to:body.data.to,cc:body.data.cc,subject:body.data.subject,body:body.data.body,threadId:body.data.thread_id,inReplyTo:body.data.in_reply_to});
+    response.setHeader("Cache-Control","private, no-store");response.status(201).json(result);
+  }catch(error){next(error instanceof HttpError?error:branchGoogleHttpError(error));}});
 
   app.use(notFoundHandler);
   app.use(errorHandler);

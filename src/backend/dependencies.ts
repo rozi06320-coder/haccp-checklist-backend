@@ -26,6 +26,7 @@ import { createOperationalAdmin, type OperationalAdmin } from "./operational";
 import { createChecklistPersistence, type ChecklistPersistence } from "./checklist-persistence";
 import { createEvidenceService, type EvidenceService } from "./evidence";
 import { createCashDepositService, type CashDepositService } from "./cash-deposit";
+import { createBranchGoogleMailService, type BranchGoogleMailService } from "./branch-google-mail";
 import { createBrandingService, type BrandingService } from "./branding";
 import { createMaintenancePushService, type MaintenancePushService } from "./maintenance-push";
 import { createTrainingMediaService, type TrainingMediaService } from "./training-media";
@@ -99,6 +100,7 @@ export type BackendDependencies = {
   checklistPersistence?: ChecklistPersistence;
   evidenceService?: EvidenceService;
   cashDepositService?: CashDepositService;
+  branchGoogleMailService?: BranchGoogleMailService;
   brandingService?: BrandingService;
   maintenancePush?: MaintenancePushService;
   trainingMediaService?: TrainingMediaService;
@@ -205,6 +207,19 @@ export function createDefaultDependencies(
     dailyBusinessReportService: createDailyBusinessReportService(config.supabase.url, config.supabase.secretKey, checklistPersistence),
     evidenceService: createEvidenceService(config.supabase.url, config.supabase.secretKey),
     cashDepositService: config.cashDepositEnabled ? createCashDepositService(config.supabase.url, config.supabase.secretKey) : undefined,
+    branchGoogleMailService: config.branchGoogleWorkspaceEnabled
+      && config.googleOAuth?.clientId
+      && config.googleOAuth?.clientSecret
+      && config.googleOAuth?.redirectUri
+      && config.googleOAuth?.frontendOrigin
+      ? createBranchGoogleMailService(config.supabase.url, config.supabase.secretKey, {
+        clientId: config.googleOAuth.clientId,
+        clientSecret: config.googleOAuth.clientSecret,
+        redirectUri: config.googleOAuth.redirectUri,
+        frontendOrigin: config.googleOAuth.frontendOrigin,
+        encryptionSecret: config.dailyAuditGrantSecret,
+      })
+      : undefined,
     brandingService: createBrandingService(config.supabase.url, config.supabase.secretKey),
     maintenancePush: createMaintenancePushService(config),
     trainingMediaService: createTrainingMediaService(config.supabase.url, config.supabase.secretKey),
