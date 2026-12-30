@@ -48,6 +48,11 @@ const environmentSchema = z
     SALES_TRACKING_PHOTO_EXPORT_ENABLED: disabledByDefaultFlag,
     CASH_DEPOSIT_ENABLED: disabledByDefaultFlag,
     COLD_STORAGE_PHOTO_EVIDENCE_ENABLED: disabledByDefaultFlag,
+    BRANCH_GOOGLE_WORKSPACE_ENABLED: disabledByDefaultFlag,
+    GOOGLE_OAUTH_CLIENT_ID: z.string().trim().min(10).max(512).optional(),
+    GOOGLE_OAUTH_CLIENT_SECRET: z.string().trim().min(10).max(512).optional(),
+    GOOGLE_OAUTH_REDIRECT_URI: z.url().optional(),
+    GOOGLE_OAUTH_FRONTEND_ORIGIN: z.url().transform((value) => new URL(value).origin).optional(),
     SUPERVISOR_NOTIFICATION_SCHEDULER_SECRET: z.string().min(32).max(4_096).optional(),
     TRAINING_ORGANIZATION_SLUG: z.string().trim().toLowerCase().min(1).max(120).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).optional(),
     TRAINING_LEARNER_AUTH_ENABLED: disabledByDefaultFlag,
@@ -113,6 +118,16 @@ const environmentSchema = z
       context.addIssue({code:"custom",path:["TRAINING_PUBLICATION_SIGNING_PRIVATE_KEY_BASE64"],
         message:"publication signing key, audience, and key id must be configured together"});
     }
+    if (environment.BRANCH_GOOGLE_WORKSPACE_ENABLED
+      && (!environment.SUPABASE_SECRET_KEY || !environment.GOOGLE_OAUTH_CLIENT_ID
+        || !environment.GOOGLE_OAUTH_CLIENT_SECRET || !environment.GOOGLE_OAUTH_REDIRECT_URI
+        || !environment.GOOGLE_OAUTH_FRONTEND_ORIGIN)) {
+      context.addIssue({
+        code: "custom",
+        path: ["BRANCH_GOOGLE_WORKSPACE_ENABLED"],
+        message: "requires SUPABASE_SECRET_KEY, GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, GOOGLE_OAUTH_REDIRECT_URI, and GOOGLE_OAUTH_FRONTEND_ORIGIN",
+      });
+    }
   });
 
 export type BackendConfig = {
@@ -142,6 +157,13 @@ export type BackendConfig = {
   salesTrackingPhotoExportEnabled?: boolean;
   cashDepositEnabled?: boolean;
   coldStoragePhotoEvidenceEnabled?: boolean;
+  branchGoogleWorkspaceEnabled?: boolean;
+  googleOAuth?: {
+    clientId?: string;
+    clientSecret?: string;
+    redirectUri?: string;
+    frontendOrigin?: string;
+  };
   trainingOrganizationSlug?: string;
   trainingLearnerAuthEnabled?: boolean;
   trainingDbCurriculumEnabled?: boolean;
@@ -201,6 +223,13 @@ export function loadBackendConfig(
     salesTrackingPhotoExportEnabled: result.data.SALES_TRACKING_PHOTO_EXPORT_ENABLED,
     cashDepositEnabled: result.data.CASH_DEPOSIT_ENABLED,
     coldStoragePhotoEvidenceEnabled: result.data.COLD_STORAGE_PHOTO_EVIDENCE_ENABLED,
+    branchGoogleWorkspaceEnabled: result.data.BRANCH_GOOGLE_WORKSPACE_ENABLED,
+    googleOAuth: {
+      clientId: result.data.GOOGLE_OAUTH_CLIENT_ID,
+      clientSecret: result.data.GOOGLE_OAUTH_CLIENT_SECRET,
+      redirectUri: result.data.GOOGLE_OAUTH_REDIRECT_URI,
+      frontendOrigin: result.data.GOOGLE_OAUTH_FRONTEND_ORIGIN,
+    },
     trainingOrganizationSlug: result.data.TRAINING_ORGANIZATION_SLUG,
     trainingLearnerAuthEnabled: result.data.TRAINING_LEARNER_AUTH_ENABLED,
     trainingDbCurriculumEnabled: result.data.TRAINING_DB_CURRICULUM_ENABLED,
