@@ -3442,6 +3442,25 @@ export function createApp(
       );
     },
   });
+  const internalAdminBootstrapRateLimit = rateLimit({
+    windowMs: 60_000,
+    limit: 60,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    validate: { trustProxy: false, xForwardedForHeader: false },
+    keyGenerator(request) {
+      return request.auth?.userId ?? ipKeyGenerator(request.ip ?? "unknown");
+    },
+    handler(_request, _response, next) {
+      next(
+        new HttpError(
+          429,
+          "rate_limited",
+          "Too many requests. Try again later.",
+        ),
+      );
+    },
+  });
   const passwordChangeRateLimit = rateLimit({
     windowMs: 15 * 60_000,
     limit: 5,
@@ -4096,7 +4115,7 @@ export function createApp(
   );
   app.get(
     "/api/v1/internal-admin/organizations",
-    protectedRateLimit, authenticate, async (request, response, next) => {
+    authenticate, internalAdminBootstrapRateLimit, async (request, response, next) => {
       try {
         if (!emptyQuerySchema.safeParse(request.query).success) {
           throw new HttpError(400, "bad_request", "The request is invalid.");
@@ -6528,6 +6547,25 @@ export function createApp(
           throw new HttpError(503, "service_unavailable", "Branches are unavailable.");
         }
         const rows = await dependencies.managementAdmin.listBranchesForInternalAdmin(auth.userId, organizationId.data);
+        const dayOffReady = config.branchDayOffEnabled === true
+          && Boolean(dependencies.managementAdmin.isBranchDayOffDatabaseReady)
+          && Boolean(dependencies.managementAdmin.getBranchDayOffConfigForInternalAdmin)
+          && await dependencies.managementAdmin.isBranchDayOffDatabaseReady!().catch(() => false);
+        const dayOffByBranchId = new Map<string, unknown>();
+        if (dayOffReady) {
+          const concurrency = 6;
+          for (let index = 0; index < rows.length; index += concurrency) {
+            const batch = rows.slice(index, index + concurrency);
+            await Promise.all(batch.map(async (branch) => {
+              const dayOff = await dependencies.managementAdmin.getBranchDayOffConfigForInternalAdmin!({
+                actorUserId: auth.userId,
+                organizationId: organizationId.data,
+                branchId: branch.id,
+              }).catch(() => null);
+              dayOffByBranchId.set(branch.id, dayOff);
+            }));
+          }
+        }
         const branches = await Promise.all(rows.map(async (branch) => ({
           id: branch.id,
           name: branch.name,
@@ -6543,6 +6581,7 @@ export function createApp(
           logo_url: dependencies.brandingService
             ? await dependencies.brandingService.signLogoPath(branch.logo_path ?? null).catch(() => null)
             : null,
+          day_off: dayOffReady ? (dayOffByBranchId.get(branch.id) ?? null) : null,
         })));
         response.setHeader("Cache-Control", "private, no-store");
         response.status(200).json({ branches });
