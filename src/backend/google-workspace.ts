@@ -6,12 +6,14 @@ import {
   buildRawRfc2822Email,
   decryptRefreshToken,
   encryptRefreshToken,
+  extractGmailAttachments,
   extractGmailBodyText,
   type BranchGoogleOAuthConfig,
   type BranchGoogleStatus,
   type BranchMailDetail,
   type BranchMailListResponse,
   type BranchMailSummary,
+  type OutgoingMailAttachment,
 } from "./branch-google-mail";
 import { CASH_DEPOSIT_BUCKET } from "./cash-deposit";
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -81,6 +83,7 @@ export type GoogleWorkspaceService = {
     pageToken?: string;
   }): Promise<BranchMailListResponse>;
   getMessage(input: { scope: GoogleActorScope; messageId: string }): Promise<BranchMailDetail>;
+  getAttachment(input: { scope: GoogleActorScope; messageId: string; attachmentId: string }): Promise<{ data: Buffer }>;
   sendMessage(input: {
     scope: GoogleActorScope;
     to: string;
@@ -89,6 +92,7 @@ export type GoogleWorkspaceService = {
     body: string;
     threadId?: string;
     inReplyTo?: string;
+    attachments?: OutgoingMailAttachment[];
   }): Promise<{ id: string; thread_id: string }>;
   listDriveFiles(input: {
     scope: GoogleActorScope;
@@ -797,7 +801,20 @@ export function createGoogleWorkspaceService(
         date: getHeader(headers, "Date"),
         body_text: extractGmailBodyText(msg.payload as Parameters<typeof extractGmailBodyText>[0]),
         unread: false,
+        attachments: extractGmailAttachments(msg.payload as Parameters<typeof extractGmailAttachments>[0]),
       };
+    },
+
+    async getAttachment(input) {
+      const { accessToken } = await getAccessToken(input.scope);
+      const res = await fetchWithTimeout(
+        `${GMAIL_API_BASE}/messages/${encodeURIComponent(input.messageId)}/attachments/${encodeURIComponent(input.attachmentId)}`,
+        { headers: { Authorization: `Bearer ${accessToken}` } },
+      );
+      if (!res.ok) throw new BranchGoogleMailError(res.status === 404 ? 404 : 503, "mail_unavailable", "Unable to load attachment.");
+      const payload = (await res.json()) as { data?: string };
+      if (!payload.data) throw new BranchGoogleMailError(404, "mail_unavailable", "Attachment data is empty.");
+      return { data: Buffer.from(payload.data.replace(/-/g, "+").replace(/_/g, "/"), "base64") };
     },
 
     async sendMessage(input) {
@@ -809,6 +826,7 @@ export function createGoogleWorkspaceService(
         subject: input.subject,
         body: input.body,
         inReplyTo: input.inReplyTo,
+        attachments: input.attachments,
       });
       const payload: Record<string, string> = { raw };
       if (input.threadId?.trim()) payload.threadId = input.threadId.trim();
