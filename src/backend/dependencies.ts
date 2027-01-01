@@ -27,6 +27,7 @@ import { createChecklistPersistence, type ChecklistPersistence } from "./checkli
 import { createEvidenceService, type EvidenceService } from "./evidence";
 import { createCashDepositService, type CashDepositService } from "./cash-deposit";
 import { createBranchGoogleMailService, type BranchGoogleMailService } from "./branch-google-mail";
+import { createGoogleWorkspaceService, type GoogleWorkspaceService } from "./google-workspace";
 import { createBrandingService, type BrandingService } from "./branding";
 import { createMaintenancePushService, type MaintenancePushService } from "./maintenance-push";
 import { createTrainingMediaService, type TrainingMediaService } from "./training-media";
@@ -101,6 +102,7 @@ export type BackendDependencies = {
   evidenceService?: EvidenceService;
   cashDepositService?: CashDepositService;
   branchGoogleMailService?: BranchGoogleMailService;
+  googleWorkspaceService?: GoogleWorkspaceService;
   brandingService?: BrandingService;
   maintenancePush?: MaintenancePushService;
   trainingMediaService?: TrainingMediaService;
@@ -213,6 +215,19 @@ export function createDefaultDependencies(
       && config.googleOAuth?.redirectUri
       && config.googleOAuth?.frontendOrigin
       ? createBranchGoogleMailService(config.supabase.url, config.supabase.secretKey, {
+        clientId: config.googleOAuth.clientId,
+        clientSecret: config.googleOAuth.clientSecret,
+        redirectUri: config.googleOAuth.redirectUri,
+        frontendOrigin: config.googleOAuth.frontendOrigin,
+        encryptionSecret: config.dailyAuditGrantSecret,
+      })
+      : undefined,
+    googleWorkspaceService: config.branchGoogleWorkspaceEnabled
+      && config.googleOAuth?.clientId
+      && config.googleOAuth?.clientSecret
+      && config.googleOAuth?.redirectUri
+      && config.googleOAuth?.frontendOrigin
+      ? createGoogleWorkspaceService(config.supabase.url, config.supabase.secretKey, {
         clientId: config.googleOAuth.clientId,
         clientSecret: config.googleOAuth.clientSecret,
         redirectUri: config.googleOAuth.redirectUri,
