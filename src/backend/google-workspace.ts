@@ -858,13 +858,19 @@ export function createGoogleWorkspaceService(
         clauses.push("'root' in parents");
       }
 
-      const url = `${GOOGLE_DRIVE_API}/files?q=${encodeURIComponent(clauses.join(" and "))}&orderBy=${encodeURIComponent("folder,name")}&pageSize=100&fields=${encodeURIComponent("files(id,name,mimeType,webViewLink,modifiedTime,size,parents)")}&supportsAllDrives=true&includeItemsFromAllDrives=true`;
+      const url = `${GOOGLE_DRIVE_API}/files?q=${encodeURIComponent(clauses.join(" and "))}&orderBy=${encodeURIComponent("folder,name")}&pageSize=100&corpora=allDrives&fields=${encodeURIComponent("files(id,name,mimeType,webViewLink,modifiedTime,size,parents,shortcutDetails(targetId,targetMimeType))")}&supportsAllDrives=true&includeItemsFromAllDrives=true`;
       const res = await fetchWithTimeout(url, { headers: { Authorization: `Bearer ${accessToken}` } });
       if (!res.ok) throw new BranchGoogleMailError(503, "mail_unavailable", "Unable to list Google Drive files.");
       const data = (await res.json()) as {
         files?: Array<{
-          id: string; name: string; mimeType: string;
-          webViewLink?: string; modifiedTime?: string; size?: string; parents?: string[];
+          id: string;
+          name: string;
+          mimeType: string;
+          webViewLink?: string;
+          modifiedTime?: string;
+          size?: string;
+          parents?: string[];
+          shortcutDetails?: { targetId?: string; targetMimeType?: string };
         }>;
       };
 
@@ -882,17 +888,22 @@ export function createGoogleWorkspaceService(
       return {
         folder_id: input.folderId ?? null,
         folder_name: folderName,
-        files: (data.files ?? []).map((f) => ({
-          id: f.id,
-          name: f.name,
-          mime_type: f.mimeType,
-          is_folder: f.mimeType === GOOGLE_FOLDER_MIME,
-          is_spreadsheet: f.mimeType === "application/vnd.google-apps.spreadsheet",
-          web_view_link: f.webViewLink ?? null,
-          modified_time: f.modifiedTime ?? null,
-          size: f.size ?? null,
-          parent_id: f.parents?.[0] ?? null,
-        })),
+        files: (data.files ?? []).map((f) => {
+          const isShortcut = f.mimeType === "application/vnd.google-apps.shortcut" && Boolean(f.shortcutDetails?.targetId);
+          const effectiveId = isShortcut ? f.shortcutDetails!.targetId! : f.id;
+          const effectiveMime = isShortcut && f.shortcutDetails?.targetMimeType ? f.shortcutDetails.targetMimeType : f.mimeType;
+          return {
+            id: effectiveId,
+            name: f.name,
+            mime_type: effectiveMime,
+            is_folder: effectiveMime === GOOGLE_FOLDER_MIME,
+            is_spreadsheet: effectiveMime === "application/vnd.google-apps.spreadsheet",
+            web_view_link: f.webViewLink ?? null,
+            modified_time: f.modifiedTime ?? null,
+            size: f.size ?? null,
+            parent_id: f.parents?.[0] ?? null,
+          };
+        }),
       };
     },
 
@@ -953,7 +964,7 @@ export function createGoogleWorkspaceService(
 
       const { accessToken } = await getAccessToken(input.scope);
       const res = await fetchWithTimeout(
-        `${GOOGLE_DRIVE_API}/files/${encodeURIComponent(fileId)}?fields=${encodeURIComponent("id,name,mimeType,webViewLink,modifiedTime,size,parents,capabilities(canEdit)")}&supportsAllDrives=true`,
+        `${GOOGLE_DRIVE_API}/files/${encodeURIComponent(fileId)}?fields=${encodeURIComponent("id,name,mimeType,webViewLink,modifiedTime,size,parents,capabilities(canEdit),shortcutDetails(targetId,targetMimeType)")}&supportsAllDrives=true`,
         { headers: { Authorization: `Bearer ${accessToken}` } },
       );
       if (res.status === 404 || res.status === 403) {
@@ -971,13 +982,17 @@ export function createGoogleWorkspaceService(
         size?: string;
         parents?: string[];
         capabilities?: { canEdit?: boolean };
+        shortcutDetails?: { targetId?: string; targetMimeType?: string };
       };
+      const isShortcut = f.mimeType === "application/vnd.google-apps.shortcut" && Boolean(f.shortcutDetails?.targetId);
+      const effectiveId = isShortcut ? f.shortcutDetails!.targetId! : f.id;
+      const effectiveMime = isShortcut && f.shortcutDetails?.targetMimeType ? f.shortcutDetails.targetMimeType : f.mimeType;
       return {
-        id: f.id,
+        id: effectiveId,
         name: f.name,
-        mime_type: f.mimeType,
-        is_folder: f.mimeType === GOOGLE_FOLDER_MIME,
-        is_spreadsheet: f.mimeType === "application/vnd.google-apps.spreadsheet",
+        mime_type: effectiveMime,
+        is_folder: effectiveMime === GOOGLE_FOLDER_MIME,
+        is_spreadsheet: effectiveMime === "application/vnd.google-apps.spreadsheet",
         web_view_link: f.webViewLink ?? null,
         modified_time: f.modifiedTime ?? null,
         size: f.size ?? null,
