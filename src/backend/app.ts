@@ -12491,6 +12491,14 @@ export function createApp(
     const result=await dependencies.googleWorkspaceService!.listDriveFiles({scope:{kind:"branch",branchId:branch.data},mode:query.data.mode,folderId:query.data.folder_id??null,q:query.data.q});
     response.setHeader("Cache-Control","private, no-store");response.status(200).json(result);
   }catch(error){next(error instanceof HttpError?error:branchGoogleHttpError(error));}});
+  const driveResolveLinkBodySchema=z.object({url:z.string().trim().min(10).max(1000)}).strict();
+  app.post("/api/v1/supervisor/branches/:branchId/drive/resolve-link",protectedRateLimit,authenticate,googleWorkspaceGate,async(request,response,next)=>{try{
+    const branch=z.uuid().safeParse(request.params.branchId),body=driveResolveLinkBodySchema.safeParse(request.body);
+    if(!branch.success||!body.success)throw new HttpError(400,"bad_request","The request is invalid.");
+    await cashDepositSupervisor(request,branch.data);
+    const result=await dependencies.googleWorkspaceService!.resolveDriveLink({scope:{kind:"branch",branchId:branch.data},urlOrId:body.data.url});
+    response.setHeader("Cache-Control","private, no-store");response.status(200).json(result);
+  }catch(error){next(error instanceof HttpError?error:branchGoogleHttpError(error));}});
   app.post("/api/v1/supervisor/branches/:branchId/drive/folders",protectedRateLimit,authenticate,googleWorkspaceGate,async(request,response,next)=>{try{
     const branch=z.uuid().safeParse(request.params.branchId),body=driveCreateFolderBodySchema.safeParse(request.body);
     if(!branch.success||!body.success)throw new HttpError(400,"bad_request","The request is invalid.");
@@ -12583,6 +12591,13 @@ export function createApp(
     if(!org.success||!query.success)throw new HttpError(400,"bad_request","The request is invalid.");
     const auth=await cashDepositManager(request,org.data);
     const result=await dependencies.googleWorkspaceService!.listDriveFiles({scope:{kind:"manager",userId:auth.userId,organizationId:org.data},mode:query.data.mode,folderId:query.data.folder_id??null,q:query.data.q});
+    response.setHeader("Cache-Control","private, no-store");response.status(200).json(result);
+  }catch(error){next(error instanceof HttpError?error:branchGoogleHttpError(error));}});
+  app.post("/api/v1/management/organizations/:organizationId/drive/resolve-link",protectedRateLimit,authenticate,googleWorkspaceGate,async(request,response,next)=>{try{
+    const org=z.uuid().safeParse(request.params.organizationId),body=driveResolveLinkBodySchema.safeParse(request.body);
+    if(!org.success||!body.success)throw new HttpError(400,"bad_request","The request is invalid.");
+    const auth=await cashDepositManager(request,org.data);
+    const result=await dependencies.googleWorkspaceService!.resolveDriveLink({scope:{kind:"manager",userId:auth.userId,organizationId:org.data},urlOrId:body.data.url});
     response.setHeader("Cache-Control","private, no-store");response.status(200).json(result);
   }catch(error){next(error instanceof HttpError?error:branchGoogleHttpError(error));}});
   app.post("/api/v1/management/organizations/:organizationId/drive/folders",protectedRateLimit,authenticate,googleWorkspaceGate,async(request,response,next)=>{try{

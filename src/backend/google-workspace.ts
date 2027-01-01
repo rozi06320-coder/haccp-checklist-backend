@@ -43,6 +43,7 @@ export type DriveFileSummary = {
   modified_time: string | null;
   size: string | null;
   parent_id: string | null;
+  can_edit?: boolean;
 };
 
 export type CashControlDriveLink = {
@@ -104,6 +105,10 @@ export type GoogleWorkspaceService = {
     scope: GoogleActorScope;
     parentId?: string | null;
     name: string;
+  }): Promise<DriveFileSummary>;
+  resolveDriveLink(input: {
+    scope: GoogleActorScope;
+    urlOrId: string;
   }): Promise<DriveFileSummary>;
   listCashControlLinks(input: { organizationId?: string; branchId?: string }): Promise<{ links: CashControlDriveLink[] }>;
   linkCashControlSheet(input: {
@@ -920,6 +925,64 @@ export function createGoogleWorkspaceService(
         modified_time: f.modifiedTime ?? null,
         size: null,
         parent_id: f.parents?.[0] ?? null,
+      };
+    },
+
+    async resolveDriveLink(input) {
+      const raw = input.urlOrId.trim();
+      const extractId = (value: string): string | null => {
+        if (/^[A-Za-z0-9_-]{10,128}$/.test(value)) return value;
+        const folderMatch = value.match(/\/folders\/([A-Za-z0-9_-]{10,128})/);
+        if (folderMatch?.[1]) return folderMatch[1];
+        const docMatch = value.match(/\/(?:d|file\/d)\/([A-Za-z0-9_-]{10,128})/);
+        if (docMatch?.[1]) return docMatch[1];
+        try {
+          const parsed = new URL(value);
+          const idParam = parsed.searchParams.get("id");
+          if (idParam && /^[A-Za-z0-9_-]{10,128}$/.test(idParam)) return idParam;
+        } catch {
+          // ignore invalid URL
+        }
+        return null;
+      };
+
+      const fileId = extractId(raw);
+      if (!fileId) {
+        throw new BranchGoogleMailError(400, "invalid_input", "Please paste a valid Google Drive folder or Google Sheet link.");
+      }
+
+      const { accessToken } = await getAccessToken(input.scope);
+      const res = await fetchWithTimeout(
+        `${GOOGLE_DRIVE_API}/files/${encodeURIComponent(fileId)}?fields=${encodeURIComponent("id,name,mimeType,webViewLink,modifiedTime,size,parents,capabilities(canEdit)")}&supportsAllDrives=true`,
+        { headers: { Authorization: `Bearer ${accessToken}` } },
+      );
+      if (res.status === 404 || res.status === 403) {
+        throw new BranchGoogleMailError(404, "invalid_input", "Unable to access this Google Drive link. Make sure the link is shared with your account or set to Anyone with the link.");
+      }
+      if (!res.ok) {
+        throw new BranchGoogleMailError(503, "mail_unavailable", "Unable to resolve Google Drive link.");
+      }
+      const f = (await res.json()) as {
+        id: string;
+        name: string;
+        mimeType: string;
+        webViewLink?: string;
+        modifiedTime?: string;
+        size?: string;
+        parents?: string[];
+        capabilities?: { canEdit?: boolean };
+      };
+      return {
+        id: f.id,
+        name: f.name,
+        mime_type: f.mimeType,
+        is_folder: f.mimeType === GOOGLE_FOLDER_MIME,
+        is_spreadsheet: f.mimeType === "application/vnd.google-apps.spreadsheet",
+        web_view_link: f.webViewLink ?? null,
+        modified_time: f.modifiedTime ?? null,
+        size: f.size ?? null,
+        parent_id: f.parents?.[0] ?? null,
+        can_edit: f.capabilities?.canEdit,
       };
     },
 
