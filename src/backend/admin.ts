@@ -30,6 +30,15 @@ const internalAdminOperationalTeamPrimarySupervisorChangeSchema = z.object({
   new_supervisor_user_id: z.string().uuid(),
   effective_business_date: z.string(),
 }).strict();
+const internalAdminOperationalTeamSupervisorAssignSchema = z.object({
+  operational_team_id: z.string().uuid(),
+  branch_id: z.string().uuid(),
+  assignment_id: z.string().uuid(),
+  supervisor_user_id: z.string().uuid(),
+  assignment_role: z.enum(["primary", "backup"]),
+  effective_business_date: z.string(),
+}).strict();
+export type InternalAdminOperationalTeamSupervisorAssign = z.infer<typeof internalAdminOperationalTeamSupervisorAssignSchema>;
 const supervisorDemotionReplacementSchema = z.object({
   user_id: z.string().uuid(),
   full_name: z.string().nullable(),
@@ -782,6 +791,13 @@ export type ManagementAdmin = {
     destinationSupervisorUserId: string;
     expectedCurrentPrimaryAssignmentId: string;
   }): Promise<InternalAdminOperationalTeamPrimarySupervisorChange>;
+  assignOperationalTeamSupervisorForInternalAdmin?(input: {
+    actorUserId: string;
+    organizationId: string;
+    teamId: string;
+    destinationSupervisorUserId: string;
+    assignmentRole: "primary" | "backup";
+  }): Promise<InternalAdminOperationalTeamSupervisorAssign>;
   listUsers(input: {
     actorUserId: string;
     organizationId: string;
@@ -1717,6 +1733,23 @@ export function createManagementAdmin(
         throw new AdminOperationError();
       }
       const rows = z.array(internalAdminOperationalTeamPrimarySupervisorChangeSchema).length(1).safeParse(data);
+      if (!rows.success) throw new AdminOperationError();
+      return rows.data[0];
+    },
+    async assignOperationalTeamSupervisorForInternalAdmin(input) {
+      const { data, error } = await admin.rpc("assign_internal_admin_operational_team_supervisor", {
+        actor_user_id: input.actorUserId,
+        target_organization_id: input.organizationId,
+        target_operational_team_id: input.teamId,
+        destination_supervisor_user_id: input.destinationSupervisorUserId,
+        target_assignment_role: input.assignmentRole,
+      });
+      if (error) {
+        if (error.code === "42501") throw new AdminAccessError();
+        if (error.code === "40001" || error.code === "PT409" || error.code === "23505" || error.code === "23514" || error.code === "22023") throw new AdminConflictError();
+        throw new AdminOperationError();
+      }
+      const rows = z.array(internalAdminOperationalTeamSupervisorAssignSchema).length(1).safeParse(data);
       if (!rows.success) throw new AdminOperationError();
       return rows.data[0];
     },

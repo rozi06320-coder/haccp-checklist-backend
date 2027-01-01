@@ -1065,6 +1065,10 @@ const changeInternalAdminOperationalTeamPrimarySupervisorBodySchema = z.object({
   destination_supervisor_user_id: z.uuid(),
   expected_current_primary_assignment_id: z.uuid(),
 }).strict();
+const assignInternalAdminOperationalTeamSupervisorBodySchema = z.object({
+  destination_supervisor_user_id: z.uuid(),
+  assignment_role: z.enum(["primary", "backup"]),
+}).strict();
 const trainingPublicationFingerprintSchema=z.string().regex(/^[0-9a-f]{64}$/);
 const trainingPublicationSubmitSchema=z.object({expected_revision:z.number().int().nonnegative(),content_fingerprint:trainingPublicationFingerprintSchema,action_request_id:z.uuid()}).strict();
 const trainingPublicationReviewSchema=z.object({submission_id:z.uuid(),expected_revision:z.number().int().nonnegative(),content_fingerprint:trainingPublicationFingerprintSchema,review_type:z.enum(["content","translation","internal_regulatory"]),locale:z.enum(["en","ar","id","hi","fil"]).nullable().default(null),decision:z.enum(["approved","rejected"]),reason:z.string().trim().min(1).max(1000).nullable().default(null),action_request_id:z.uuid()}).strict().superRefine((value,context)=>{
@@ -7164,6 +7168,38 @@ export function createApp(
         else if (error instanceof AdminAccessError) next(new HttpError(403, "forbidden", "Access is denied."));
         else if (error instanceof AdminConflictError) next(new HttpError(409, "conflict", "Unable to change Operational Team supervisor."));
         else next(new HttpError(503, "service_unavailable", "Operational Team supervisor change is unavailable."));
+      }
+    },
+  );
+  app.post(
+    "/api/v1/internal-admin/organizations/:organizationId/operational-teams/:teamId/assign-supervisor",
+    protectedRateLimit, authenticate, async (request, response, next) => {
+      try {
+        const organizationId = organizationIdSchema.safeParse(request.params.organizationId);
+        const teamId = organizationIdSchema.safeParse(request.params.teamId);
+        const body = assignInternalAdminOperationalTeamSupervisorBodySchema.safeParse(request.body);
+        if (!organizationId.success || !teamId.success || !body.success || !emptyQuerySchema.safeParse(request.query).success) {
+          throw new HttpError(400, "bad_request", "The request is invalid.");
+        }
+        const auth = requireAuthContext(request);
+        await requireInternalAdmin(request);
+        if (!dependencies.managementAdmin.assignOperationalTeamSupervisorForInternalAdmin) {
+          throw new HttpError(503, "service_unavailable", "Operational Team supervisor assignment is unavailable.");
+        }
+        const assigned = await dependencies.managementAdmin.assignOperationalTeamSupervisorForInternalAdmin({
+          actorUserId: auth.userId,
+          organizationId: organizationId.data,
+          teamId: teamId.data,
+          destinationSupervisorUserId: body.data.destination_supervisor_user_id,
+          assignmentRole: body.data.assignment_role,
+        });
+        response.setHeader("Cache-Control", "private, no-store");
+        response.status(200).json(assigned);
+      } catch (error) {
+        if (error instanceof HttpError) next(error);
+        else if (error instanceof AdminAccessError) next(new HttpError(403, "forbidden", "Access is denied."));
+        else if (error instanceof AdminConflictError) next(new HttpError(409, "conflict", "Unable to assign Operational Team supervisor."));
+        else next(new HttpError(503, "service_unavailable", "Operational Team supervisor assignment is unavailable."));
       }
     },
   );
