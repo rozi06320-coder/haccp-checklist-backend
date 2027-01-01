@@ -122,5 +122,6 @@ test("checklistPersistence.getSalesTrackingUnsubmittedDates calls list_branch_un
     today_submitted: true,
     lookback_days: 30,
     missing_dates: [{ business_date: "2026-12-27", has_draft: false }],
+    missing_photo_dates: [],
   });
 });
