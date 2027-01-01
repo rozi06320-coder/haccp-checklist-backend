@@ -1390,6 +1390,7 @@ export function createChecklistPersistence(
 	    today_submitted:z.boolean(),
 	    lookback_days:z.number().int().positive(),
 	    missing_dates:z.array(z.object({business_date:z.iso.date(),has_draft:z.boolean()}).strict()),
+	    missing_photo_dates:z.array(z.object({business_date:z.iso.date(),report_id:z.uuid(),state:z.enum(["submitted","draft"]),photo_count:z.number().int().nonnegative()}).strict()).default([]),
 	   }).strict().parse(await rpc("list_branch_unsubmitted_sales_tracking_dates",{
 	    actor_user_id:actorUserId,
 	    target_branch_id:branchId,
