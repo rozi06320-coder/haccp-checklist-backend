@@ -70,6 +70,19 @@ export type BranchMailListResponse = {
   next_page_token: string | null;
 };
 
+export type BranchMailAttachment = {
+  attachment_id: string;
+  filename: string;
+  mime_type: string;
+  size: number;
+};
+
+export type OutgoingMailAttachment = {
+  filename: string;
+  mime_type: string;
+  content_base64: string;
+};
+
 export type BranchMailDetail = {
   id: string;
   thread_id: string;
@@ -81,6 +94,7 @@ export type BranchMailDetail = {
   date: string;
   body_text: string;
   unread: boolean;
+  attachments: BranchMailAttachment[];
 };
 
 export type SendBranchMailInput = {
@@ -91,6 +105,7 @@ export type SendBranchMailInput = {
   body: string;
   threadId?: string;
   inReplyTo?: string;
+  attachments?: OutgoingMailAttachment[];
 };
 
 export type BranchGoogleMailService = {
@@ -106,6 +121,7 @@ export type BranchGoogleMailService = {
     maxResults?: number;
   }): Promise<BranchMailListResponse>;
   getMessage(input: { branchId: string; messageId: string }): Promise<BranchMailDetail>;
+  getAttachment(input: { branchId: string; messageId: string; attachmentId: string }): Promise<{ data: Buffer }>;
   sendMessage(input: SendBranchMailInput): Promise<{ id: string; thread_id: string }>;
 };
 
@@ -180,6 +196,25 @@ function sanitizeHeaderValue(value: string): string {
   return value.replace(/[\r\n]+/g, " ").trim();
 }
 
+function sanitizeAttachmentFilename(name: string): string {
+  const cleaned = name.replace(/[\r\n"\\\/]+/g, "_").trim();
+  return cleaned || "attachment";
+}
+
+function sanitizeMimeType(mime: string): string {
+  const cleaned = mime.replace(/[\r\n;]+/g, "").trim().toLowerCase();
+  return /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(cleaned) ? cleaned : "application/octet-stream";
+}
+
+function wrapBase64(b64: string): string {
+  const clean = b64.replace(/\s+/g, "");
+  const lines: string[] = [];
+  for (let i = 0; i < clean.length; i += 76) {
+    lines.push(clean.slice(i, i + 76));
+  }
+  return lines.join("\r\n");
+}
+
 export function buildRawRfc2822Email(input: {
   from: string;
   to: string;
@@ -187,6 +222,7 @@ export function buildRawRfc2822Email(input: {
   subject: string;
   body: string;
   inReplyTo?: string;
+  attachments?: OutgoingMailAttachment[];
 }): string {
   const lines = [
     `From: ${sanitizeHeaderValue(input.from)}`,
@@ -203,18 +239,70 @@ export function buildRawRfc2822Email(input: {
     lines.push(`References: ${cleanReply}`);
   }
   lines.push("MIME-Version: 1.0");
+
+  const attachments = input.attachments ?? [];
+  if (attachments.length === 0) {
+    lines.push('Content-Type: text/plain; charset="UTF-8"');
+    lines.push("Content-Transfer-Encoding: base64");
+    lines.push("");
+    lines.push(Buffer.from(input.body, "utf8").toString("base64"));
+    return Buffer.from(lines.join("\r\n"), "utf8").toString("base64url");
+  }
+
+  const boundary = `haccp_mail_${randomBytes(12).toString("hex")}`;
+  lines.push(`Content-Type: multipart/mixed; boundary="${boundary}"`);
+  lines.push("");
+  lines.push(`--${boundary}`);
   lines.push('Content-Type: text/plain; charset="UTF-8"');
   lines.push("Content-Transfer-Encoding: base64");
   lines.push("");
-  lines.push(Buffer.from(input.body, "utf8").toString("base64"));
+  lines.push(wrapBase64(Buffer.from(input.body, "utf8").toString("base64")));
+
+  for (const att of attachments) {
+    const safeName = sanitizeAttachmentFilename(att.filename);
+    const safeMime = sanitizeMimeType(att.mime_type);
+    const encodedName = `=?UTF-8?B?${Buffer.from(safeName, "utf8").toString("base64")}?=`;
+    lines.push(`--${boundary}`);
+    lines.push(`Content-Type: ${safeMime}; name="${encodedName}"`);
+    lines.push(`Content-Disposition: attachment; filename="${encodedName}"`);
+    lines.push("Content-Transfer-Encoding: base64");
+    lines.push("");
+    lines.push(wrapBase64(att.content_base64));
+  }
+
+  lines.push(`--${boundary}--`);
   return Buffer.from(lines.join("\r\n"), "utf8").toString("base64url");
 }
 
 type GmailPart = {
+  filename?: string;
   mimeType?: string;
-  body?: { data?: string };
+  body?: { data?: string; attachmentId?: string; size?: number };
   parts?: GmailPart[];
 };
+
+export function extractGmailAttachments(payload?: GmailPart): BranchMailAttachment[] {
+  const results: BranchMailAttachment[] = [];
+  const walk = (part?: GmailPart) => {
+    if (!part) return;
+    const attachmentId = part.body?.attachmentId?.trim();
+    const filename = (part.filename ?? "").trim();
+    const mimeType = (part.mimeType ?? "application/octet-stream").trim().toLowerCase();
+    if (attachmentId && (filename || !mimeType.startsWith("text/"))) {
+      results.push({
+        attachment_id: attachmentId,
+        filename: filename || `attachment.${mimeType.split("/")[1] || "bin"}`,
+        mime_type: mimeType,
+        size: typeof part.body?.size === "number" && Number.isFinite(part.body.size) ? part.body.size : 0,
+      });
+    }
+    if (Array.isArray(part.parts)) {
+      for (const child of part.parts) walk(child);
+    }
+  };
+  walk(payload);
+  return results;
+}
 
 function decodeBase64UrlText(data?: string): string {
   if (!data) return "";
@@ -671,7 +759,24 @@ export function createBranchGoogleMailServiceFromDeps(
         date: getHeader(headers, "Date"),
         body_text: extractGmailBodyText(msg.payload),
         unread: false,
+        attachments: extractGmailAttachments(msg.payload),
       };
+    },
+
+    async getAttachment(input) {
+      const { accessToken } = await getBranchAccessToken(input.branchId);
+      const url = `${GMAIL_API_BASE}/messages/${encodeURIComponent(input.messageId)}/attachments/${encodeURIComponent(input.attachmentId)}`;
+      const res = await fetchWithTimeout(url, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!res.ok) {
+        throw new BranchGoogleMailError(res.status === 404 ? 404 : 503, "mail_unavailable", "Unable to load attachment.");
+      }
+      const payload = (await res.json()) as { data?: string };
+      if (!payload.data) {
+        throw new BranchGoogleMailError(404, "mail_unavailable", "Attachment data is empty.");
+      }
+      return { data: Buffer.from(payload.data.replace(/-/g, "+").replace(/_/g, "/"), "base64") };
     },
 
     async sendMessage(input) {
@@ -683,6 +788,7 @@ export function createBranchGoogleMailServiceFromDeps(
         subject: input.subject,
         body: input.body,
         inReplyTo: input.inReplyTo,
+        attachments: input.attachments,
       });
 
       const bodyPayload: Record<string, string> = { raw };

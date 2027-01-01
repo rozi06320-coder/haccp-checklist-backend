@@ -3383,12 +3383,21 @@ export function createApp(
 
   const defaultJsonParser=express.json({ limit: "100kb", strict: true });
   const coldStorageJsonParser=express.json({ limit: "1mb", strict: true });
+  const mailSendJsonParser=express.json({ limit: "15mb", strict: true });
   app.use((request, response, next) => {
     if (
       (request.method === "PUT" && /^\/api\/v1\/supervisor\/branches\/[^/]+\/checklists\/cold_storage\/draft$/.test(request.path)) ||
       (request.method === "POST" && /^\/api\/v1\/supervisor\/branches\/[^/]+\/checklists\/cold_storage\/slots\/[^/]+\/submit$/.test(request.path))
     ) {
       return coldStorageJsonParser(request, response, next);
+    }
+    if (
+      request.method === "POST" && (
+        /^\/api\/v1\/supervisor\/branches\/[^/]+\/mail\/send$/.test(request.path) ||
+        /^\/api\/v1\/management\/organizations\/[^/]+\/mail\/send$/.test(request.path)
+      )
+    ) {
+      return mailSendJsonParser(request, response, next);
     }
     return defaultJsonParser(request, response, next);
   });
@@ -12392,6 +12401,11 @@ export function createApp(
     q:z.string().trim().max(200).optional(),
     page_token:z.string().trim().max(256).optional(),
   }).strict();
+  const mailAttachmentInputSchema=z.object({
+    filename:z.string().trim().min(1).max(200),
+    mime_type:z.string().trim().min(1).max(120),
+    content_base64:z.string().min(1).max(14_000_000),
+  }).strict();
   const branchMailSendBodySchema=z.object({
     to:z.string().trim().min(3).max(500),
     cc:z.string().trim().max(500).optional(),
@@ -12399,7 +12413,27 @@ export function createApp(
     body:z.string().min(1).max(20_000),
     thread_id:z.string().trim().max(128).optional(),
     in_reply_to:z.string().trim().max(256).optional(),
+    attachments:z.array(mailAttachmentInputSchema).max(5).optional(),
   }).strict();
+  const mailAttachmentIdSchema=z.string().regex(/^[A-Za-z0-9_-]{4,512}$/);
+  const sendMailAttachmentResponse=(response:express.Response,data:Buffer,rawMime?:unknown,rawFilename?:unknown,forceDownload?:boolean)=>{
+    const mime=typeof rawMime==="string"?rawMime.trim().toLowerCase():"";
+    const safeInline=/^image\/(jpeg|jpg|png|gif|webp)$/.test(mime)||mime==="application/pdf";
+    const contentType=safeInline?mime:"application/octet-stream";
+    const filename=(typeof rawFilename==="string"?rawFilename:"attachment").replace(/[\r\n"\\\/]+/g,"_").trim()||"attachment";
+    const disposition=!forceDownload&&safeInline?`inline; filename="${filename}"`:`attachment; filename="${filename}"`;
+    response.setHeader("Cache-Control","private, no-store");
+    response.setHeader("X-Content-Type-Options","nosniff");
+    response.setHeader("Content-Type",contentType);
+    response.setHeader("Content-Disposition",disposition);
+    response.status(200).send(data);
+  };
+  const assertAttachmentSizeBudget=(attachments?:Array<{content_base64:string}>)=>{
+    if(!attachments||attachments.length===0)return;
+    let totalBytes=0;
+    for(const item of attachments){totalBytes+=Math.floor((item.content_base64.length*3)/4);}
+    if(totalBytes>10*1024*1024)throw new HttpError(400,"bad_request","Total attachment size exceeds 10 MB.");
+  };
 
   app.get("/api/v1/google/oauth/callback",branchGoogleGate,async(request,response,next)=>{try{
     const code=typeof request.query.code==="string"?request.query.code:undefined;
@@ -12529,11 +12563,19 @@ export function createApp(
     const result=await dependencies.googleWorkspaceService!.getMessage({scope:{kind:"manager",userId:auth.userId,organizationId:org.data},messageId:messageId.data});
     response.setHeader("Cache-Control","private, no-store");response.status(200).json(result);
   }catch(error){next(error instanceof HttpError?error:branchGoogleHttpError(error));}});
+  app.get("/api/v1/management/organizations/:organizationId/mail/messages/:messageId/attachments/:attachmentId",protectedRateLimit,authenticate,googleWorkspaceGate,async(request,response,next)=>{try{
+    const org=z.uuid().safeParse(request.params.organizationId),messageId=z.string().regex(/^[A-Za-z0-9_-]{4,128}$/).safeParse(request.params.messageId),attachmentId=mailAttachmentIdSchema.safeParse(request.params.attachmentId);
+    if(!org.success||!messageId.success||!attachmentId.success)throw new HttpError(400,"bad_request","The request is invalid.");
+    const auth=await cashDepositManager(request,org.data);
+    const result=await dependencies.googleWorkspaceService!.getAttachment({scope:{kind:"manager",userId:auth.userId,organizationId:org.data},messageId:messageId.data,attachmentId:attachmentId.data});
+    sendMailAttachmentResponse(response,result.data,request.query.mime_type,request.query.filename,request.query.download==="1");
+  }catch(error){next(error instanceof HttpError?error:branchGoogleHttpError(error));}});
   app.post("/api/v1/management/organizations/:organizationId/mail/send",protectedRateLimit,authenticate,googleWorkspaceGate,async(request,response,next)=>{try{
     const org=z.uuid().safeParse(request.params.organizationId),body=branchMailSendBodySchema.safeParse(request.body);
     if(!org.success||!body.success)throw new HttpError(400,"bad_request","The request is invalid.");
+    assertAttachmentSizeBudget(body.data.attachments);
     const auth=await cashDepositManager(request,org.data);
-    const result=await dependencies.googleWorkspaceService!.sendMessage({scope:{kind:"manager",userId:auth.userId,organizationId:org.data},to:body.data.to,cc:body.data.cc,subject:body.data.subject,body:body.data.body,threadId:body.data.thread_id,inReplyTo:body.data.in_reply_to});
+    const result=await dependencies.googleWorkspaceService!.sendMessage({scope:{kind:"manager",userId:auth.userId,organizationId:org.data},to:body.data.to,cc:body.data.cc,subject:body.data.subject,body:body.data.body,threadId:body.data.thread_id,inReplyTo:body.data.in_reply_to,attachments:body.data.attachments});
     response.setHeader("Cache-Control","private, no-store");response.status(201).json(result);
   }catch(error){next(error instanceof HttpError?error:branchGoogleHttpError(error));}});
   app.get("/api/v1/management/organizations/:organizationId/drive/files",protectedRateLimit,authenticate,googleWorkspaceGate,async(request,response,next)=>{try{
@@ -12611,11 +12653,20 @@ export function createApp(
     response.setHeader("Cache-Control","private, no-store");response.status(200).json(result);
   }catch(error){next(error instanceof HttpError?error:branchGoogleHttpError(error));}});
 
+  app.get("/api/v1/supervisor/branches/:branchId/mail/messages/:messageId/attachments/:attachmentId",protectedRateLimit,authenticate,branchGoogleGate,async(request,response,next)=>{try{
+    const branch=z.uuid().safeParse(request.params.branchId),messageId=z.string().regex(/^[A-Za-z0-9_-]{4,128}$/).safeParse(request.params.messageId),attachmentId=mailAttachmentIdSchema.safeParse(request.params.attachmentId);
+    if(!branch.success||!messageId.success||!attachmentId.success)throw new HttpError(400,"bad_request","The request is invalid.");
+    await cashDepositSupervisor(request,branch.data);
+    const result=await dependencies.branchGoogleMailService!.getAttachment({branchId:branch.data,messageId:messageId.data,attachmentId:attachmentId.data});
+    sendMailAttachmentResponse(response,result.data,request.query.mime_type,request.query.filename,request.query.download==="1");
+  }catch(error){next(error instanceof HttpError?error:branchGoogleHttpError(error));}});
+
   app.post("/api/v1/supervisor/branches/:branchId/mail/send",protectedRateLimit,authenticate,branchGoogleGate,async(request,response,next)=>{try{
     const branch=z.uuid().safeParse(request.params.branchId),body=branchMailSendBodySchema.safeParse(request.body);
     if(!branch.success||!body.success)throw new HttpError(400,"bad_request","The request is invalid.");
+    assertAttachmentSizeBudget(body.data.attachments);
     await cashDepositSupervisor(request,branch.data);
-    const result=await dependencies.branchGoogleMailService!.sendMessage({branchId:branch.data,to:body.data.to,cc:body.data.cc,subject:body.data.subject,body:body.data.body,threadId:body.data.thread_id,inReplyTo:body.data.in_reply_to});
+    const result=await dependencies.branchGoogleMailService!.sendMessage({branchId:branch.data,to:body.data.to,cc:body.data.cc,subject:body.data.subject,body:body.data.body,threadId:body.data.thread_id,inReplyTo:body.data.in_reply_to,attachments:body.data.attachments});
     response.setHeader("Cache-Control","private, no-store");response.status(201).json(result);
   }catch(error){next(error instanceof HttpError?error:branchGoogleHttpError(error));}});
 
